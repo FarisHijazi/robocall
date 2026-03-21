@@ -1,0 +1,29 @@
+[project]
+name = "robocall"
+version = "0.1.0"
+description = "Automated phone calling system via Android + Bluetooth HFP with AI voice agent"
+requires-python = ">=3.12"
+dependencies = [
+    "websockets>=13.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.9",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest-asyncio>=1.3.0",
+]

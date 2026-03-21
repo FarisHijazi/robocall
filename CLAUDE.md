@@ -1,6 +1,6 @@
 # Robocall Project
 
-Automated phone calling system using a real Android phone (OnePlus 6T) connected via USB (ADB) and Bluetooth (HFP audio).
+Automated phone calling system using a real Android phone (OnePlus 6T) connected via wireless ADB and Bluetooth (HFP audio), with real-time AI voice agent via OpenAI Realtime API.
 
 ## Setup
 
@@ -53,17 +53,33 @@ adb shell "input keyevent KEYCODE_ENDCALL"
 ## Architecture
 - **Dialing**: ADB intents
 - **Audio**: Bluetooth HFP via PipeWire SCO nodes (native backend, mSBC codec)
-- **TTS/STT**: Google Cloud (planned)
+- **AI Voice**: OpenAI Realtime API (WebSocket, PCM16 24kHz, Arabic)
 
 ## Important notes
 - SIM signal (mobily1) is flaky — scripts must retry with 30s waits
 - NEVER toggle airplane mode — kills wireless ADB connection
 - Call state tracked via `dumpsys telecom` TC@ID entries
 
+### AI voice call
+```bash
+# Arabic AI conversation (default)
+uv run python ai_call.py +966XXXXXXXXX
+
+# Custom instructions, voice, max duration
+uv run python ai_call.py +966XXXXXXXXX -i "أنت وكيل خدمة عملاء" --voice coral --max-duration 120
+```
+
+## Project setup
+- Python 3.12, managed with `uv`
+- Linting: `ruff`
+- Tests: `uv run pytest tests/ -v`
+- Dependencies: `websockets` (for OpenAI Realtime API)
+
 ## Key Files
+- `robocall.py` - Core SDK: Robocall + Call classes
+- `realtime_bridge.py` - OpenAI Realtime API ↔ PipeWire SCO bridge
+- `ai_call.py` - CLI for AI-powered phone calls
 - `make_call.sh` - Full call pipeline: dial, play audio, record, hang up (with retries)
 - `start_bluetooth.sh` - Initialize bluetooth audio stack
-- `bt_connect_hfp.expect` - Connect phone via bluetooth with agent
-- `call.py` - Original call script (uses pactl, partially outdated)
-- `test_sco.py` - SCO audio test script
+- `tests/` - Test suite (pytest)
 - `docs/devlog/` - Development logs

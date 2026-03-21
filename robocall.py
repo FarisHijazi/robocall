@@ -380,6 +380,41 @@ class Call:
             raise AudioError(f"ffmpeg conversion failed: {result.stderr}")
         return converted
 
+    async def start_ai_conversation(
+        self,
+        api_key: str,
+        instructions: str = "",
+        language: str = "ar",
+        voice: str = "alloy",
+        model: str = "gpt-4o-realtime-preview",
+    ):
+        """Start a real-time AI voice conversation on this call.
+
+        Returns a RealtimeBridge that streams audio bidirectionally
+        between the callee and the OpenAI Realtime API.
+        """
+        from realtime_bridge import BridgeConfig, RealtimeBridge
+
+        if self.status != CallStatus.IN_PROGRESS:
+            raise RobocallError(f"Cannot start AI conversation: call is {self.status.value}")
+        if not self.sco_nodes:
+            self.sco_nodes = self._find_sco_nodes()
+
+        config = BridgeConfig(
+            api_key=api_key,
+            model=model,
+            voice=voice,
+            language=language,
+            instructions=instructions or "أنت مساعد ودود تتحدث بالعربية. أجب بإيجاز ووضوح.",
+        )
+        bridge = RealtimeBridge(
+            sco_sink=self.sco_nodes.sink,
+            sco_source=self.sco_nodes.source,
+            config=config,
+        )
+        await bridge.start()
+        return bridge
+
     def __repr__(self):
         return f"Call(sid={self.sid[:8]}..., to={self.number}, status={self.status.value})"
 

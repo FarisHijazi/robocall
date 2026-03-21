@@ -1,0 +1,445 @@
+"""Bridge between PipeWire SCO audio and OpenAI Realtime API.
+
+Streams audio bidirectionally:
+  Callee voice → pw-record → resample 16→24kHz → OpenAI WebSocket
+  OpenAI WebSocket → resample 24→16kHz → pw-play → Callee hears AI
+"""
+
+import asyncio
+import audioop
+import base64
+import json
+import logging
+from dataclasses import dataclass
+from typing import Optional
+
+import websockets
+
+log = logging.getLogger("robocall.realtime")
+
+# Audio constants
+SCO_RATE = 16000  # Bluetooth HFP mSBC
+API_RATE = 24000  # OpenAI Realtime API
+CHANNELS = 1
+SAMPLE_WIDTH = 2  # 16-bit PCM (s16le)
+
+# 10ms chunks at SCO rate = 160 samples = 320 bytes (lower latency than 20ms)
+CHUNK_SAMPLES = 160
+CHUNK_BYTES = CHUNK_SAMPLES * SAMPLE_WIDTH * CHANNELS
+
+API_URL = "wss://api.openai.com/v1/realtime"
+
+
+def resample_16k_to_24k(data: bytes, state=None) -> tuple[bytes, object]:
+    """Resample 16kHz PCM16 mono to 24kHz."""
+    return audioop.ratecv(data, SAMPLE_WIDTH, CHANNELS, SCO_RATE, API_RATE, state)
+
+
+def resample_24k_to_16k(data: bytes, state=None) -> tuple[bytes, object]:
+    """Resample 24kHz PCM16 mono to 16kHz."""
+    return audioop.ratecv(data, SAMPLE_WIDTH, CHANNELS, API_RATE, SCO_RATE, state)
+
+
+@dataclass
+class BridgeConfig:
+    """Configuration for the realtime bridge."""
+
+    api_key: str
+    model: str = "gpt-4o-realtime-preview"
+    voice: str = "alloy"
+    language: str = "ar"
+    instructions: str = (
+        "أنت مساعد ودود. تحدث بنفس لغة المتصل (عربي أو إنجليزي). أجب بإيجاز ووضوح. "
+        "You are a friendly assistant. Respond in the same language the caller uses (Arabic or English). Be concise. "
+        "When the caller says goodbye or wants to end the call, say a brief goodbye and then "
+        "call the end_call function to hang up."
+    )
+    auto_hangup: bool = True
+    temperature: float = 0.8
+    silence_duration_ms: int = 300
+    vad_threshold: float = 0.5
+
+
+@dataclass
+class TranscriptEntry:
+    """A transcript entry from the conversation."""
+
+    role: str  # "user" or "assistant"
+    text: str
+
+
+class RealtimeBridge:
+    """Bridges PipeWire SCO audio with OpenAI Realtime API for live AI voice calls."""
+
+    def __init__(self, sco_sink: str, sco_source: str, config: BridgeConfig):
+        self.sco_sink = sco_sink  # PC → phone (what callee hears)
+        self.sco_source = sco_source  # phone → PC (what callee says)
+        self.config = config
+
+        self._ws: Optional[websockets.WebSocketClientProtocol] = None
+        self._record_proc: Optional[asyncio.subprocess.Process] = None
+        self._play_proc: Optional[asyncio.subprocess.Process] = None
+        self._tasks: list[asyncio.Task] = []
+        self._running = False
+        self._playback_queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self._upsample_state = None
+        self._downsample_state = None
+
+        self.transcript: list[TranscriptEntry] = []
+        self.on_transcript: Optional[callable] = None  # callback(role, text)
+        self.on_conversation_done: Optional[callable] = None  # callback() — called when AI detects end of conversation
+        self._conversation_done = False
+
+    async def preconnect(self):
+        """Pre-connect to OpenAI WebSocket and configure the session.
+
+        Call this before the phone call connects to eliminate WebSocket
+        setup latency. Then call start_audio() once SCO nodes are available.
+        """
+        if self._ws:
+            return
+
+        log.info("Pre-connecting to OpenAI...")
+        headers = {
+            "Authorization": f"Bearer {self.config.api_key}",
+            "OpenAI-Beta": "realtime=v1",
+        }
+        url = f"{API_URL}?model={self.config.model}"
+        self._ws = await websockets.connect(url, additional_headers=headers)
+        log.info("WebSocket connected")
+        await self._send_session_update()
+
+    async def start_audio(self):
+        """Start PipeWire audio streaming. Call after SCO nodes are available.
+
+        If preconnect() was not called, this will connect the WebSocket first.
+        """
+        if self._running:
+            return
+
+        if not self._ws:
+            await self.preconnect()
+
+        log.info("Starting audio bridge...")
+
+        self._record_proc = await asyncio.create_subprocess_exec(
+            "pw-record",
+            f"--target={self.sco_source}",
+            f"--rate={SCO_RATE}",
+            f"--channels={CHANNELS}",
+            "--format=s16",
+            "-",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        log.info(f"pw-record started (PID {self._record_proc.pid})")
+
+        self._play_proc = await asyncio.create_subprocess_exec(
+            "pw-play",
+            f"--target={self.sco_sink}",
+            f"--rate={SCO_RATE}",
+            f"--channels={CHANNELS}",
+            "--format=s16",
+            "--latency=10ms",
+            "-",
+            stdin=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        log.info(f"pw-play started (PID {self._play_proc.pid})")
+
+        self._running = True
+
+        self._tasks = [
+            asyncio.create_task(self._capture_loop(), name="capture"),
+            asyncio.create_task(self._playback_loop(), name="playback"),
+            asyncio.create_task(self._event_loop(), name="events"),
+        ]
+
+        log.info("Realtime bridge running")
+
+    async def start(self):
+        """Start the full bridge (preconnect + audio). Convenience method."""
+        await self.preconnect()
+        await self.start_audio()
+
+    async def stop(self):
+        """Gracefully stop the bridge."""
+        if not self._running:
+            return
+
+        log.info("Stopping realtime bridge...")
+        self._running = False
+
+        # Cancel tasks
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+
+        # Close WebSocket
+        if self._ws:
+            try:
+                await self._ws.close()
+            except Exception:
+                pass
+            self._ws = None
+
+        # Terminate subprocesses
+        for proc, name in [(self._record_proc, "pw-record"), (self._play_proc, "pw-play")]:
+            if proc and proc.returncode is None:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=3)
+                except asyncio.TimeoutError:
+                    proc.kill()
+                log.info(f"{name} stopped")
+
+        self._record_proc = None
+        self._play_proc = None
+        log.info("Realtime bridge stopped")
+
+    async def run_until_done(self):
+        """Run the bridge until it's stopped or an error occurs."""
+        try:
+            await asyncio.gather(*self._tasks)
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.error(f"Bridge error: {e}")
+        finally:
+            await self.stop()
+
+    async def _send_session_update(self):
+        """Send session configuration to OpenAI."""
+        session_config = {
+            "type": "session.update",
+            "session": {
+                "modalities": ["text", "audio"],
+                "instructions": self.config.instructions,
+                "voice": self.config.voice,
+                "input_audio_format": "pcm16",
+                "output_audio_format": "pcm16",
+                "input_audio_transcription": {
+                    "model": "gpt-4o-transcribe",
+                },
+                "input_audio_noise_reduction": {"type": "far_field"},
+                "turn_detection": {
+                    "type": "server_vad",
+                    "threshold": self.config.vad_threshold,
+                    "prefix_padding_ms": 300,
+                    "silence_duration_ms": self.config.silence_duration_ms,
+                },
+                "temperature": self.config.temperature,
+                "tools": [
+                    {
+                        "type": "function",
+                        "name": "end_call",
+                        "description": (
+                            "End the phone call. Call this function when the caller says goodbye, "
+                            "wants to hang up, or the conversation has naturally concluded. "
+                            "Examples: 'bye', 'goodbye', 'مع السلامة', 'خلاص', 'يلا سلام', 'باي'"
+                        ),
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                    {
+                        "type": "function",
+                        "name": "run_claude_task",
+                        "description": (
+                            "Run a task using Claude Code CLI in the background. Use this when the caller "
+                            "asks you to do something on the computer, write code, run a command, "
+                            "or perform any task that requires Claude Code. The task runs asynchronously."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "prompt": {
+                                    "type": "string",
+                                    "description": "The task description/prompt to send to Claude Code CLI",
+                                }
+                            },
+                            "required": ["prompt"],
+                        },
+                    },
+                ],
+            },
+        }
+        await self._ws.send(json.dumps(session_config))
+        log.info("Session config sent")
+
+    async def _capture_loop(self):
+        """Read audio from SCO source, resample, send to OpenAI."""
+        log.info("Capture loop started")
+        try:
+            while self._running:
+                data = await self._record_proc.stdout.read(CHUNK_BYTES)
+                if not data:
+                    log.warning("pw-record EOF")
+                    break
+
+                # Resample 16kHz → 24kHz
+                resampled, self._upsample_state = resample_16k_to_24k(data, self._upsample_state)
+
+                # Base64 encode and send
+                encoded = base64.b64encode(resampled).decode("ascii")
+                event = {"type": "input_audio_buffer.append", "audio": encoded}
+                await self._ws.send(json.dumps(event))
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.error(f"Capture loop error: {e}")
+            self._running = False
+
+    async def _playback_loop(self):
+        """Receive audio from queue, write to SCO sink immediately."""
+        log.info("Playback loop started")
+        try:
+            while self._running:
+                chunk = await self._playback_queue.get()
+                if self._play_proc and self._play_proc.stdin:
+                    self._play_proc.stdin.write(chunk)
+                    await self._play_proc.stdin.drain()
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.error(f"Playback loop error: {e}")
+            self._running = False
+
+    async def _event_loop(self):
+        """Handle WebSocket events from OpenAI."""
+        log.info("Event loop started")
+        try:
+            async for message in self._ws:
+                if not self._running:
+                    break
+
+                event = json.loads(message)
+                event_type = event.get("type", "")
+
+                if event_type == "response.audio.delta":
+                    # Decode audio and queue for playback
+                    audio_b64 = event.get("delta", "")
+                    if audio_b64:
+                        raw_24k = base64.b64decode(audio_b64)
+                        resampled, self._downsample_state = resample_24k_to_16k(raw_24k, self._downsample_state)
+                        await self._playback_queue.put(resampled)
+
+                elif event_type == "response.audio.done":
+                    log.debug("AI audio response complete")
+                    # Reset downsample state for next response
+                    self._downsample_state = None
+
+                elif event_type == "response.audio_transcript.done":
+                    text = event.get("transcript", "")
+                    if text:
+                        self.transcript.append(TranscriptEntry(role="assistant", text=text))
+                        log.info(f"AI: {text}")
+                        if self.on_transcript:
+                            self.on_transcript("assistant", text)
+
+                elif event_type == "conversation.item.input_audio_transcription.completed":
+                    text = event.get("transcript", "")
+                    if text:
+                        self.transcript.append(TranscriptEntry(role="user", text=text))
+                        log.info(f"User: {text}")
+                        if self.on_transcript:
+                            self.on_transcript("user", text)
+
+                elif event_type == "input_audio_buffer.speech_started":
+                    log.debug("User started speaking — clearing playback buffer")
+                    self._clear_playback_buffer()
+
+                elif event_type == "input_audio_buffer.speech_stopped":
+                    log.debug("User stopped speaking")
+
+                elif event_type == "response.function_call_arguments.done":
+                    await self._handle_function_call(event)
+
+                elif event_type == "error":
+                    error = event.get("error", {})
+                    log.error(f"OpenAI error: {error.get('message', error)}")
+
+                elif event_type == "session.created":
+                    log.info("Session created")
+
+                elif event_type == "session.updated":
+                    log.info("Session updated")
+
+                elif event_type == "response.done":
+                    log.debug("Response complete")
+
+        except websockets.ConnectionClosed as e:
+            log.warning(f"WebSocket closed: {e}")
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            log.error(f"Event loop error: {e}")
+        finally:
+            self._running = False
+
+    async def _handle_function_call(self, event):
+        """Handle a function call from the AI."""
+        fn_name = event.get("name", "")
+        call_id = event.get("call_id", "")
+        args_str = event.get("arguments", "{}")
+
+        try:
+            args = json.loads(args_str) if args_str else {}
+        except json.JSONDecodeError:
+            args = {}
+
+        log.info(f"Function call: {fn_name}({args})")
+
+        if fn_name == "end_call":
+            # Send function result before ending
+            await self._send_function_result(call_id, {"status": "ending_call"})
+            log.info("AI requested end_call — ending conversation")
+            self._conversation_done = True
+            self._running = False
+            if self.on_conversation_done:
+                self.on_conversation_done()
+
+        elif fn_name == "run_claude_task":
+            prompt = args.get("prompt", "")
+            if prompt:
+                log.info(f"Spawning claude task: {prompt[:80]}...")
+                proc = await asyncio.create_subprocess_exec(
+                    "claude", "-p", prompt,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                # Don't wait — fire and forget, respond immediately
+                result_msg = f"Task started (PID {proc.pid})"
+                log.info(result_msg)
+                await self._send_function_result(call_id, {"status": "started", "pid": proc.pid})
+            else:
+                await self._send_function_result(call_id, {"error": "No prompt provided"})
+
+        else:
+            log.warning(f"Unknown function: {fn_name}")
+            await self._send_function_result(call_id, {"error": f"Unknown function: {fn_name}"})
+
+    async def _send_function_result(self, call_id: str, result: dict):
+        """Send a function call result back to OpenAI."""
+        event = {
+            "type": "conversation.item.create",
+            "item": {
+                "type": "function_call_output",
+                "call_id": call_id,
+                "output": json.dumps(result),
+            },
+        }
+        await self._ws.send(json.dumps(event))
+        # Trigger a new response after the function result
+        await self._ws.send(json.dumps({"type": "response.create"}))
+
+    def _clear_playback_buffer(self):
+        """Clear pending playback audio (barge-in support)."""
+        cleared = 0
+        while not self._playback_queue.empty():
+            try:
+                self._playback_queue.get_nowait()
+                cleared += 1
+            except asyncio.QueueEmpty:
+                break
+        if cleared:
+            log.debug(f"Cleared {cleared} playback chunks")
