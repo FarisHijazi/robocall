@@ -165,41 +165,68 @@ def record_call(duration: float = 10, output: str = "", call_sid: str = "") -> d
 
 
 @mcp.tool()
-def start_ai_call(number: str, instructions: str = "", voice: str = "alloy", max_duration: float = 300) -> dict:
+def start_ai_call(
+    number: str,
+    task_instructions: str = "",
+    voice: str = "alloy",
+    max_duration: float = 300,
+) -> dict:
     """Make a phone call with an AI voice agent (OpenAI Realtime API).
 
     The AI will have a real-time voice conversation with the callee.
+    The task_instructions are injected into a template that already includes
+    general phone behavior rules, tool usage guidance, and language detection.
 
     Args:
         number: Phone number to call (E.164 format)
-        instructions: System instructions for the AI agent
+        task_instructions: Task-specific instructions for the AI (e.g. "You are calling to schedule
+            a dentist appointment. Ask for available times next week. The patient name is Faris Hijazi.")
+            These are placed inside a template with general call-handling rules.
         voice: Voice to use (alloy, ash, ballad, coral, echo, sage, shimmer, verse)
         max_duration: Max call duration in seconds
     """
     import subprocess
 
-    cmd = ["uv", "run", "python", "ai_call.py", number, "--voice", voice, "--max-duration", str(max_duration)]
-    if instructions:
-        cmd.extend(["-i", instructions])
+    from realtime_bridge import build_instructions
+
+    full_instructions = build_instructions(task_instructions)
+    cmd = [
+        "uv", "run", "--project", "/home/faris/robocall",
+        "python", "/home/faris/robocall/ai_call.py",
+        number, "--voice", voice, "--max-duration", str(max_duration),
+        "-i", full_instructions,
+    ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return {"status": "started", "pid": proc.pid, "number": number}
 
 
 @mcp.tool()
-def start_listener(max_duration: float = 300, instructions: str = "", voice: str = "alloy") -> dict:
+def start_listener(
+    max_duration: float = 300,
+    task_instructions: str = "",
+    voice: str = "alloy",
+) -> dict:
     """Start listening for incoming calls. The AI will auto-answer and talk.
+
+    The task_instructions are injected into a template with general call-handling rules.
 
     Args:
         max_duration: Max duration per call in seconds
-        instructions: System instructions for the AI agent
+        task_instructions: Task-specific instructions for the AI when answering calls
         voice: Voice to use
     """
     import subprocess
 
-    cmd = ["uv", "run", "python", "ai_call.py", "--listen", "--voice", voice, "--max-duration", str(max_duration)]
-    if instructions:
-        cmd.extend(["-i", instructions])
+    from realtime_bridge import build_instructions
+
+    full_instructions = build_instructions(task_instructions)
+    cmd = [
+        "uv", "run", "--project", "/home/faris/robocall",
+        "python", "/home/faris/robocall/ai_call.py",
+        "--listen", "--voice", voice, "--max-duration", str(max_duration),
+        "-i", full_instructions,
+    ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     return {"status": "listening", "pid": proc.pid}

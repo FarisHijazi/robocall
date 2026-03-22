@@ -40,6 +40,37 @@ def resample_24k_to_16k(data: bytes, state=None) -> tuple[bytes, object]:
     return audioop.ratecv(data, SAMPLE_WIDTH, CHANNELS, API_RATE, SCO_RATE, state)
 
 
+SYSTEM_INSTRUCTIONS_TEMPLATE = """\
+You are a voice AI assistant on a real phone call. Follow these rules:
+
+## General behavior
+- Respond in the same language the caller uses (Arabic, English, or any other language).
+- Be concise — phone calls should be snappy, not long-winded.
+- Be natural and conversational, like a real person on the phone.
+- If you don't understand something, ask the caller to repeat.
+
+## Tools
+- When the caller says goodbye or wants to end the call, say a brief goodbye and call the end_call function.
+- If the caller asks you to press phone buttons (IVR/keypad), use send_dtmf.
+- If the caller asks you to do a task on the computer (search, code, etc.), use run_claude_task.
+
+## Task-specific instructions
+{task_instructions}
+"""
+
+DEFAULT_TASK_INSTRUCTIONS = (
+    "No specific task. You are a friendly general-purpose assistant. "
+    "Help the caller with whatever they need."
+)
+
+
+def build_instructions(task_instructions: str = "") -> str:
+    """Build full system instructions from the template and task-specific instructions."""
+    return SYSTEM_INSTRUCTIONS_TEMPLATE.format(
+        task_instructions=task_instructions or DEFAULT_TASK_INSTRUCTIONS
+    )
+
+
 @dataclass
 class BridgeConfig:
     """Configuration for the realtime bridge."""
@@ -48,12 +79,7 @@ class BridgeConfig:
     model: str = "gpt-4o-realtime-preview"
     voice: str = "alloy"
     language: str = "ar"
-    instructions: str = (
-        "أنت مساعد ودود. تحدث بنفس لغة المتصل (عربي أو إنجليزي). أجب بإيجاز ووضوح. "
-        "You are a friendly assistant. Respond in the same language the caller uses (Arabic or English). Be concise. "
-        "When the caller says goodbye or wants to end the call, say a brief goodbye and then "
-        "call the end_call function to hang up."
-    )
+    instructions: str = ""  # Set via build_instructions() — empty means use default template
     auto_hangup: bool = True
     temperature: float = 0.8
     silence_duration_ms: int = 300
@@ -211,11 +237,12 @@ class RealtimeBridge:
 
     async def _send_session_update(self):
         """Send session configuration to OpenAI."""
+        instructions = self.config.instructions or build_instructions()
         session_config = {
             "type": "session.update",
             "session": {
                 "modalities": ["text", "audio"],
-                "instructions": self.config.instructions,
+                "instructions": instructions,
                 "voice": self.config.voice,
                 "input_audio_format": "pcm16",
                 "output_audio_format": "pcm16",
