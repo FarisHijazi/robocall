@@ -260,6 +260,25 @@ class RealtimeBridge:
                             "required": ["prompt"],
                         },
                     },
+                    {
+                        "type": "function",
+                        "name": "send_dtmf",
+                        "description": (
+                            "Send DTMF tones (phone keypad buttons) during a call. "
+                            "Use this to navigate IVR menus, enter PINs, press extension numbers, etc. "
+                            "Valid digits: 0-9, *, #. Example: '1' to select option 1, '1234#' to enter a PIN."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "digits": {
+                                    "type": "string",
+                                    "description": "DTMF digits to send (0-9, *, #)",
+                                }
+                            },
+                            "required": ["digits"],
+                        },
+                    },
                 ],
             },
         }
@@ -401,22 +420,45 @@ class RealtimeBridge:
         elif fn_name == "run_claude_task":
             prompt = args.get("prompt", "")
             if prompt:
+                full_prompt = self._build_claude_prompt(prompt)
                 log.info(f"Spawning claude task: {prompt[:80]}...")
                 proc = await asyncio.create_subprocess_exec(
-                    "claude", "-p", prompt,
+                    "claude", "-p", full_prompt,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
                 # Don't wait — fire and forget, respond immediately
-                result_msg = f"Task started (PID {proc.pid})"
-                log.info(result_msg)
+                log.info(f"Task started (PID {proc.pid})")
                 await self._send_function_result(call_id, {"status": "started", "pid": proc.pid})
             else:
                 await self._send_function_result(call_id, {"error": "No prompt provided"})
 
+        elif fn_name == "send_dtmf":
+            digits = args.get("digits", "")
+            if digits:
+                log.info(f"Sending DTMF: {digits}")
+                # Run in executor since _adb is blocking
+                loop = asyncio.get_event_loop()
+                from robocall import Call
+                await loop.run_in_executor(None, lambda: Call.send_dtmf(digits))
+                await self._send_function_result(call_id, {"status": "sent", "digits": digits})
+            else:
+                await self._send_function_result(call_id, {"error": "No digits provided"})
+
         else:
             log.warning(f"Unknown function: {fn_name}")
             await self._send_function_result(call_id, {"error": f"Unknown function: {fn_name}"})
+
+    def _build_claude_prompt(self, task_prompt: str) -> str:
+        """Build a full prompt for Claude Code with call history prepended."""
+        lines = ["## Call Transcript (for context)", ""]
+        for entry in self.transcript:
+            role = "Caller" if entry.role == "user" else "AI Assistant"
+            lines.append(f"**{role}**: {entry.text}")
+        lines.append("")
+        lines.append("## Task")
+        lines.append(task_prompt)
+        return "\n".join(lines)
 
     async def _send_function_result(self, call_id: str, result: dict):
         """Send a function call result back to OpenAI."""

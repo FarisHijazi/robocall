@@ -62,24 +62,40 @@ adb shell "input keyevent KEYCODE_ENDCALL"
 
 ### AI voice call
 ```bash
-# Arabic AI conversation (default)
+# Outgoing AI call
 uv run python ai_call.py +966XXXXXXXXX
+
+# Listen for incoming calls (auto-answer with AI)
+uv run python ai_call.py --listen
 
 # Custom instructions, voice, max duration
 uv run python ai_call.py +966XXXXXXXXX -i "أنت وكيل خدمة عملاء" --voice coral --max-duration 120
 ```
 
+### DTMF (IVR navigation)
+```python
+from robocall import Call
+Call.send_dtmf("1234#")  # Send keypad digits during active call
+```
+
+### MCP Server
+```bash
+uv run python mcp_server.py
+```
+Tools: check_status, make_call, hangup, send_dtmf, play_audio, record_call, start_ai_call, start_listener, stop_listener
+
 ## Project setup
 - Python 3.12, managed with `uv`
 - Linting: `ruff`
 - Tests: `uv run pytest tests/ -v`
-- Dependencies: `websockets` (for OpenAI Realtime API)
+- Dependencies: `websockets`, `mcp`
 
 ## Key Files
-- `robocall.py` - Core SDK: Robocall + Call classes
+- `robocall.py` - Core SDK: Robocall + Call classes (includes send_dtmf)
 - `realtime_bridge.py` - OpenAI Realtime API ↔ PipeWire SCO bridge
 - `ai_call.py` - CLI for AI-powered phone calls
 - `make_call.sh` - Full call pipeline: dial, play audio, record, hang up (with retries)
 - `start_bluetooth.sh` - Initialize bluetooth audio stack
+- `mcp_server.py` - MCP server exposing all robocall tools
 - `tests/` - Test suite (pytest)
 - `docs/devlog/` - Development logs

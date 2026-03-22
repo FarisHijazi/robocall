@@ -22,11 +22,10 @@ import re
 import signal
 import subprocess
 import tempfile
-import threading
 import time
 import uuid
 import wave
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -337,6 +336,32 @@ class Call:
         time.sleep(extra_record_seconds)
         self.stop_recording()
         return recording
+
+    @staticmethod
+    def send_dtmf(digits: str, delay_ms: int = 200):
+        """Send DTMF tones (0-9, *, #) during an active call.
+
+        Args:
+            digits: String of DTMF digits to send (e.g. "1234", "*#", "1800555")
+            delay_ms: Delay between digits in milliseconds.
+        """
+        # Android keycodes for DTMF
+        keycode_map = {
+            "0": "KEYCODE_0", "1": "KEYCODE_1", "2": "KEYCODE_2",
+            "3": "KEYCODE_3", "4": "KEYCODE_4", "5": "KEYCODE_5",
+            "6": "KEYCODE_6", "7": "KEYCODE_7", "8": "KEYCODE_8",
+            "9": "KEYCODE_9", "*": "KEYCODE_STAR", "#": "KEYCODE_POUND",
+        }
+        for digit in digits:
+            keycode = keycode_map.get(digit)
+            if keycode:
+                _adb("shell", f"input keyevent {keycode}")
+                log.info(f"DTMF: {digit}")
+                if delay_ms > 0:
+                    import time
+                    time.sleep(delay_ms / 1000.0)
+            else:
+                log.warning(f"Invalid DTMF digit: {digit}")
 
     def hangup(self):
         """End the call."""

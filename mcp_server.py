@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""MCP server exposing the robocall system as tools.
+
+Run:
+    uv run python mcp_server.py
+"""
+
+import logging
+import os
+import sys
+from pathlib import Path
+
+from mcp.server.fastmcp import FastMCP
+
+# Add project root to path
+sys.path.insert(0, str(Path(__file__).parent))
+
+from robocall import Call, Robocall
+
+log = logging.getLogger("robocall.mcp")
+
+mcp = FastMCP(
+    "robocall",
+    instructions="Robocall system: make/receive phone calls with AI voice agent via Android + Bluetooth HFP",
+)
+
+# Shared state
+_robocall = Robocall()
+_active_calls: dict[str, Call] = {}
+_listener_task = None
+
+
+def _load_api_key() -> str:
+    key = os.environ.get("OPENAI_API_KEY")
+    if key:
+        return key
+    env_file = Path.home() / ".env"
+    if env_file.exists():
+        for line in env_file.read_text().splitlines():
+            line = line.strip()
+            if line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            if k.strip() == "OPENAI_API_KEY":
+                return v.strip().strip("\"'")
+    return ""
+
+
+# === Status Tools ===
+
+
+@mcp.tool()
+def check_status() -> dict:
+    """Check ADB, Bluetooth, and cellular signal status."""
+    return {
+        "adb": _robocall.check_adb(),
+        "bluetooth": _robocall.check_bluetooth(),
+        "signal": _robocall.check_signal(),
+    }
+
+
+@mcp.tool()
+def list_calls() -> list[dict]:
+    """List all active and completed calls."""
+    return [
+        {
+            "sid": c.sid[:8],
+            "number": c.number,
+            "status": c.status.value,
+            "direction": c.direction,
+            "duration": c.duration,
+        }
+        for c in _active_calls.values()
+    ]
+
+
+# === Call Tools ===
+
+
+@mcp.tool()
+def make_call(number: str, timeout: int = 90) -> dict:
+    """Dial a phone number. Returns call info once connected.
+
+    Args:
+        number: Phone number in E.164 format (e.g. +966XXXXXXXXX)
+        timeout: Seconds to wait for the call to be answered
+    """
+    call = _robocall.call(to=number, timeout=timeout)
+    _active_calls[call.sid] = call
+    return {
+        "sid": call.sid[:8],
+        "status": call.status.value,
+        "sco_sink": call.sco_nodes.sink if call.sco_nodes else None,
+        "sco_source": call.sco_nodes.source if call.sco_nodes else None,
+    }
+
+
+@mcp.tool()
+def hangup(call_sid: str = "") -> dict:
+    """Hang up a call. If no call_sid, hangs up all calls.
+
+    Args:
+        call_sid: First 8 chars of call SID (from make_call/list_calls). Empty = hang up all.
+    """
+    if call_sid:
+        for sid, call in _active_calls.items():
+            if sid.startswith(call_sid):
+                call.hangup()
+                return {"status": "hung_up", "sid": sid[:8]}
+        return {"error": f"Call {call_sid} not found"}
+    else:
+        _robocall.hangup_all()
+        return {"status": "all_hung_up"}
+
+
+@mcp.tool()
+def send_dtmf(digits: str, delay_ms: int = 200) -> dict:
+    """Send DTMF tones (phone keypad) during an active call.
+
+    Args:
+        digits: DTMF digits to send (0-9, *, #). E.g. "1234#"
+        delay_ms: Delay between digits in milliseconds
+    """
+    Call.send_dtmf(digits, delay_ms)
+    return {"status": "sent", "digits": digits}
+
+
+@mcp.tool()
+def play_audio(audio_file: str, call_sid: str = "") -> dict:
+    """Play a WAV audio file into an active call.
+
+    Args:
+        audio_file: Path to WAV file to play
+        call_sid: Call SID (first 8 chars). If empty, uses the most recent call.
+    """
+    call = _find_call(call_sid)
+    if not call:
+        return {"error": "No active call found"}
+    call.play(audio_file)
+    return {"status": "played", "file": audio_file}
+
+
+@mcp.tool()
+def record_call(duration: float = 10, output: str = "", call_sid: str = "") -> dict:
+    """Record audio from an active call.
+
+    Args:
+        duration: Seconds to record
+        output: Output file path. Auto-generated if empty.
+        call_sid: Call SID (first 8 chars). If empty, uses the most recent call.
+    """
+    call = _find_call(call_sid)
+    if not call:
+        return {"error": "No active call found"}
+    rec = call.record(duration=duration, output=output or None)
+    return {
+        "status": "recorded",
+        "path": rec.path,
+        "duration": rec.duration,
+        "has_audio": rec.has_audio,
+    }
+
+
+# === AI Voice Agent Tools ===
+
+
+@mcp.tool()
+def start_ai_call(number: str, instructions: str = "", voice: str = "alloy", max_duration: float = 300) -> dict:
+    """Make a phone call with an AI voice agent (OpenAI Realtime API).
+
+    The AI will have a real-time voice conversation with the callee.
+
+    Args:
+        number: Phone number to call (E.164 format)
+        instructions: System instructions for the AI agent
+        voice: Voice to use (alloy, ash, ballad, coral, echo, sage, shimmer, verse)
+        max_duration: Max call duration in seconds
+    """
+    import subprocess
+
+    cmd = ["uv", "run", "python", "ai_call.py", number, "--voice", voice, "--max-duration", str(max_duration)]
+    if instructions:
+        cmd.extend(["-i", instructions])
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return {"status": "started", "pid": proc.pid, "number": number}
+
+
+@mcp.tool()
+def start_listener(max_duration: float = 300, instructions: str = "", voice: str = "alloy") -> dict:
+    """Start listening for incoming calls. The AI will auto-answer and talk.
+
+    Args:
+        max_duration: Max duration per call in seconds
+        instructions: System instructions for the AI agent
+        voice: Voice to use
+    """
+    import subprocess
+
+    cmd = ["uv", "run", "python", "ai_call.py", "--listen", "--voice", voice, "--max-duration", str(max_duration)]
+    if instructions:
+        cmd.extend(["-i", instructions])
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return {"status": "listening", "pid": proc.pid}
+
+
+@mcp.tool()
+def stop_listener() -> dict:
+    """Stop the incoming call listener."""
+    import subprocess
+
+    result = subprocess.run(["pkill", "-f", "ai_call.py --listen"], capture_output=True, text=True)
+    return {"status": "stopped" if result.returncode == 0 else "not_running"}
+
+
+# === Helpers ===
+
+
+def _find_call(call_sid: str = "") -> Call | None:
+    """Find a call by SID prefix, or return the most recent active call."""
+    if call_sid:
+        for sid, call in _active_calls.items():
+            if sid.startswith(call_sid):
+                return call
+        return None
+    # Return most recent in-progress call
+    for call in reversed(list(_active_calls.values())):
+        if call.status.value == "in-progress":
+            return call
+    return None
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+    mcp.run()

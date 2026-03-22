@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Automated phone calling system via Android + Bluetooth HFP with AI voice agent"
 requires-python = ">=3.12"
 dependencies = [
+    "mcp>=1.26.0",
     "websockets>=13.0",
 ]
 
