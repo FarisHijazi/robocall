@@ -233,12 +233,77 @@ def start_listener(
 
 
 @mcp.tool()
-def stop_listener() -> dict:
-    """Stop the incoming call listener."""
+def start_claude_call(
+    number: str,
+    task_instructions: str = "",
+    voice: str = "alloy",
+    max_duration: float = 300,
+) -> dict:
+    """Make a phone call with Claude as the AI brain (Whisper STT + Claude CLI + OpenAI TTS).
+
+    Unlike start_ai_call (which uses OpenAI Realtime API), this uses Claude Code as the LLM.
+    Higher latency (~2-4s per turn) but uses Claude's intelligence and has no per-minute audio cost.
+
+    Args:
+        number: Phone number to call (E.164 format)
+        task_instructions: Task-specific instructions (injected into a template with general rules)
+        voice: TTS voice (alloy, ash, ballad, coral, echo, sage, shimmer, verse)
+        max_duration: Max call duration in seconds
+    """
     import subprocess
 
-    result = subprocess.run(["pkill", "-f", "ai_call.py --listen"], capture_output=True, text=True)
-    return {"status": "stopped" if result.returncode == 0 else "not_running"}
+    from claude_call import build_system_prompt
+
+    full_prompt = build_system_prompt(task_instructions)
+    cmd = [
+        "uv", "run", "--project", "/home/faris/robocall",
+        "python", "/home/faris/robocall/claude_call.py",
+        number, "--voice", voice, "--max-duration", str(max_duration),
+        "-i", full_prompt,
+    ]
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return {"status": "started", "pid": proc.pid, "number": number, "mode": "claude"}
+
+
+@mcp.tool()
+def start_claude_listener(
+    max_duration: float = 300,
+    task_instructions: str = "",
+    voice: str = "alloy",
+) -> dict:
+    """Listen for incoming calls with Claude as the AI brain.
+
+    Args:
+        max_duration: Max duration per call in seconds
+        task_instructions: Task-specific instructions
+        voice: TTS voice
+    """
+    import subprocess
+
+    from claude_call import build_system_prompt
+
+    full_prompt = build_system_prompt(task_instructions)
+    cmd = [
+        "uv", "run", "--project", "/home/faris/robocall",
+        "python", "/home/faris/robocall/claude_call.py",
+        "--listen", "--voice", voice, "--max-duration", str(max_duration),
+        "-i", full_prompt,
+    ]
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return {"status": "listening", "pid": proc.pid, "mode": "claude"}
+
+
+@mcp.tool()
+def stop_listener() -> dict:
+    """Stop any incoming call listener (both OpenAI Realtime and Claude modes)."""
+    import subprocess
+
+    r1 = subprocess.run(["pkill", "-f", "ai_call.py --listen"], capture_output=True, text=True)
+    r2 = subprocess.run(["pkill", "-f", "claude_call.py --listen"], capture_output=True, text=True)
+    stopped = r1.returncode == 0 or r2.returncode == 0
+    return {"status": "stopped" if stopped else "not_running"}
 
 
 # === Helpers ===

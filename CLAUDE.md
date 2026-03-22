@@ -78,24 +78,42 @@ from robocall import Call
 Call.send_dtmf("1234#")  # Send keypad digits during active call
 ```
 
+### Claude voice call (Whisper STT + Claude CLI + OpenAI TTS)
+```bash
+# Outgoing
+uv run python claude_call.py +966XXXXXXXXX
+
+# Listen for incoming
+uv run python claude_call.py --listen
+
+# Custom instructions
+uv run python claude_call.py +966XXXXXXXXX -i "Book a dentist appointment for Faris"
+```
+
 ### MCP Server
 ```bash
 uv run python mcp_server.py
 ```
-Tools: check_status, make_call, hangup, send_dtmf, play_audio, record_call, start_ai_call, start_listener, stop_listener
+Tools: check_status, make_call, hangup, send_dtmf, play_audio, record_call,
+  start_ai_call, start_listener, start_claude_call, start_claude_listener, stop_listener
+
+## Two voice modes
+- **OpenAI Realtime** (`ai_call.py`): Low latency (~700ms), uses GPT-4o-realtime, $0.50/call
+- **Claude** (`claude_call.py`): Higher latency (~2-4s), uses Claude CLI + Whisper + TTS, cheaper
 
 ## Project setup
 - Python 3.12, managed with `uv`
 - Linting: `ruff`
 - Tests: `uv run pytest tests/ -v`
-- Dependencies: `websockets`, `mcp`
+- Dependencies: `websockets`, `mcp`, `openai`, `anthropic`, `pysilero-vad`
 
 ## Key Files
-- `robocall.py` - Core SDK: Robocall + Call classes (includes send_dtmf)
+- `robocall.py` - Core SDK: Robocall + Call classes (dialing, SCO, DTMF, recording)
 - `realtime_bridge.py` - OpenAI Realtime API ↔ PipeWire SCO bridge
 - `ai_call.py` - CLI for AI-powered phone calls
 - `make_call.sh` - Full call pipeline: dial, play audio, record, hang up (with retries)
 - `start_bluetooth.sh` - Initialize bluetooth audio stack
-- `mcp_server.py` - MCP server exposing all robocall tools
+- `claude_call.py` - Claude voice calls (Whisper STT + Claude CLI + OpenAI TTS)
+- `mcp_server.py` - MCP server exposing all robocall tools (12 tools)
 - `tests/` - Test suite (pytest)
 - `docs/devlog/` - Development logs
