@@ -13,6 +13,7 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Optional
 
 import websockets
@@ -44,6 +45,8 @@ def resample_24k_to_16k(data: bytes, state=None) -> tuple[bytes, object]:
     return audioop.ratecv(data, SAMPLE_WIDTH, CHANNELS, API_RATE, SCO_RATE, state)
 
 
+PROMPT_CONTEXT_PATH = os.path.join(os.path.dirname(__file__), "prompt_context.md")
+
 SYSTEM_INSTRUCTIONS_TEMPLATE = """\
 You are a voice AI assistant on a real phone call. Follow these rules:
 
@@ -58,6 +61,9 @@ You are a voice AI assistant on a real phone call. Follow these rules:
 - If the caller asks you to press phone buttons (IVR/keypad), use send_dtmf.
 - If the caller asks you to do a task on the computer (search, code, etc.), use run_claude_task.
 
+## Your owner's context
+{owner_context}
+
 ## Task-specific instructions
 {task_instructions}
 """
@@ -68,10 +74,19 @@ DEFAULT_TASK_INSTRUCTIONS = (
 )
 
 
+def _load_prompt_context() -> str:
+    """Load prompt_context.md if it exists."""
+    try:
+        return Path(PROMPT_CONTEXT_PATH).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return "No additional context provided."
+
+
 def build_instructions(task_instructions: str = "") -> str:
-    """Build full system instructions from the template and task-specific instructions."""
+    """Build full system instructions from template, context file, and task instructions."""
     return SYSTEM_INSTRUCTIONS_TEMPLATE.format(
-        task_instructions=task_instructions or DEFAULT_TASK_INSTRUCTIONS
+        owner_context=_load_prompt_context(),
+        task_instructions=task_instructions or DEFAULT_TASK_INSTRUCTIONS,
     )
 
 

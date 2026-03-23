@@ -65,6 +65,8 @@ BACKCHANNEL_RE = [re.compile(rf"^\s*{p}\s*[.!?]*\s*$", re.IGNORECASE) for p in B
 FILLER_PHRASES = ["Hmm...", "One moment.", "Let me think."]
 FILLER_DELAY_SECONDS = 2.0  # Wait this long before playing filler
 
+PROMPT_CONTEXT_PATH = os.path.join(os.path.dirname(__file__), "prompt_context.md")
+
 DEFAULT_SYSTEM_PROMPT = """\
 You are a voice AI assistant on a real phone call via Claude Code.
 
@@ -77,11 +79,21 @@ You are a voice AI assistant on a real phone call via Claude Code.
 - When the caller says goodbye, respond with a brief goodbye and add [END_CALL] at the end.
 - If the caller asks you to press phone buttons, respond with [DTMF:digits] (e.g. [DTMF:1234#]).
 
+## Your owner's context
+{owner_context}
+
 ## Task-specific instructions
 {task_instructions}
 """
 
 DEFAULT_TASK = "No specific task. Help the caller with whatever they need."
+
+
+def _load_prompt_context() -> str:
+    try:
+        return Path(PROMPT_CONTEXT_PATH).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return "No additional context provided."
 
 
 def load_api_key() -> str:
@@ -103,7 +115,10 @@ def load_api_key() -> str:
 
 
 def build_system_prompt(task_instructions: str = "") -> str:
-    return DEFAULT_SYSTEM_PROMPT.format(task_instructions=task_instructions or DEFAULT_TASK)
+    return DEFAULT_SYSTEM_PROMPT.format(
+        owner_context=_load_prompt_context(),
+        task_instructions=task_instructions or DEFAULT_TASK,
+    )
 
 
 def pcm_to_wav_bytes(pcm_data: bytes, rate: int = SCO_RATE) -> bytes:
