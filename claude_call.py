@@ -1,29 +1,22 @@
 #!/usr/bin/env python3
 """Voice wrapper for Claude Code over phone calls.
 
-Uses: Silero VAD (local) → OpenAI Whisper (STT) → Claude CLI (LLM) → OpenAI TTS → phone
-This is an alternative to the OpenAI Realtime API approach — gives full control over
-each component and uses Claude as the brain instead of GPT.
+Uses: Silero VAD (local) → OpenAI Whisper (STT) → Claude CLI streaming (LLM) → OpenAI TTS → phone
 
 Usage:
-    # Outgoing call
     python claude_call.py +966XXXXXXXXX
-
-    # Listen for incoming calls
     python claude_call.py --listen
-
-    # Custom system prompt
     python claude_call.py +966XXXXXXXXX -i "You are a customer service agent for Acme Corp"
 """
 
 import argparse
 import asyncio
 import io
+import json
 import logging
 import os
 import re
 import signal
-import subprocess
 import time
 import wave
 from datetime import datetime
@@ -44,25 +37,42 @@ CHANNELS = 1
 SAMPLE_WIDTH = 2  # s16le
 
 # VAD settings
-VAD_CHUNK_MS = 30  # Silero VAD needs 30ms chunks at 16kHz
-VAD_CHUNK_SAMPLES = SCO_RATE * VAD_CHUNK_MS // 1000  # 480 samples
-VAD_CHUNK_BYTES = VAD_CHUNK_SAMPLES * SAMPLE_WIDTH  # 960 bytes
+VAD_CHUNK_MS = 30
+VAD_CHUNK_SAMPLES = SCO_RATE * VAD_CHUNK_MS // 1000  # 480
+VAD_CHUNK_BYTES = VAD_CHUNK_SAMPLES * SAMPLE_WIDTH  # 960
 SPEECH_THRESHOLD = 0.5
-SILENCE_AFTER_SPEECH_MS = 600  # ms of silence to trigger end-of-utterance
-MIN_SPEECH_MS = 250  # ignore speech shorter than this (noise)
+SILENCE_AFTER_SPEECH_MS = 600
+MIN_SPEECH_MS = 250
 
 # TTS settings
-TTS_MODEL = "tts-1"  # lowest latency
+TTS_MODEL = "tts-1"
 TTS_VOICE = "alloy"
-TTS_SAMPLE_RATE = 24000  # OpenAI TTS outputs 24kHz
+TTS_SAMPLE_RATE = 24000
+
+# Idle detection
+IDLE_WARNING_SECONDS = 30
+IDLE_HANGUP_SECONDS = 45
+
+# Backchannel patterns (short utterances to ignore during TTS)
+BACKCHANNEL_PATTERNS = [
+    r"mm+[- ]?hm+", r"uh[- ]?huh", r"yeah+", r"yep", r"ok+", r"okay",
+    r"right", r"sure", r"hmm+", r"ah+", r"oh+", r"i see",
+    r"أها", r"آه", r"أوكي", r"تمام", r"أيوا", r"ايوا", r"هم+",
+]
+BACKCHANNEL_RE = [re.compile(rf"^\s*{p}\s*[.!?]*\s*$", re.IGNORECASE) for p in BACKCHANNEL_PATTERNS]
+
+# Filler phrases (pre-synthesized to play while Claude thinks)
+FILLER_PHRASES = ["Hmm...", "One moment.", "Let me think."]
+FILLER_DELAY_SECONDS = 2.0  # Wait this long before playing filler
 
 DEFAULT_SYSTEM_PROMPT = """\
 You are a voice AI assistant on a real phone call via Claude Code.
 
 ## Rules
 - Respond in the same language the caller uses.
-- Be concise — 1-3 sentences max per response. Phone calls should be snappy.
-- Be natural and conversational.
+- Be concise — 1-3 sentences max. Phone calls should be snappy.
+- Be natural and conversational, like a real person. No markdown, no bullet points.
+- Write numbers as words (e.g. "twenty three" not "23").
 - If you don't understand, ask to repeat.
 - When the caller says goodbye, respond with a brief goodbye and add [END_CALL] at the end.
 - If the caller asks you to press phone buttons, respond with [DTMF:digits] (e.g. [DTMF:1234#]).
@@ -75,7 +85,6 @@ DEFAULT_TASK = "No specific task. Help the caller with whatever they need."
 
 
 def load_api_key() -> str:
-    """Load OPENAI_API_KEY from environment or ~/.env."""
     key = os.environ.get("OPENAI_API_KEY")
     if key:
         return key
@@ -94,13 +103,10 @@ def load_api_key() -> str:
 
 
 def build_system_prompt(task_instructions: str = "") -> str:
-    return DEFAULT_SYSTEM_PROMPT.format(
-        task_instructions=task_instructions or DEFAULT_TASK
-    )
+    return DEFAULT_SYSTEM_PROMPT.format(task_instructions=task_instructions or DEFAULT_TASK)
 
 
 def pcm_to_wav_bytes(pcm_data: bytes, rate: int = SCO_RATE) -> bytes:
-    """Wrap raw PCM data in a WAV container."""
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(CHANNELS)
@@ -111,14 +117,22 @@ def pcm_to_wav_bytes(pcm_data: bytes, rate: int = SCO_RATE) -> bytes:
 
 
 def resample_24k_to_16k_simple(data: bytes) -> bytes:
-    """Simple resample from 24kHz to 16kHz (ratio 3:2) using linear interpolation."""
     import audioop
+
     resampled, _ = audioop.ratecv(data, SAMPLE_WIDTH, CHANNELS, TTS_SAMPLE_RATE, SCO_RATE, None)
     return resampled
 
 
+def is_backchannel(text: str) -> bool:
+    """Check if text is a backchannel utterance (mm-hmm, yeah, etc.)."""
+    cleaned = text.strip()
+    if len(cleaned.split()) > 3:
+        return False
+    return any(p.match(cleaned) for p in BACKCHANNEL_RE)
+
+
 class ClaudeVoiceBridge:
-    """Bridges phone audio with Claude via Whisper STT + OpenAI TTS."""
+    """Bridges phone audio with Claude via Whisper STT + streaming Claude CLI + OpenAI TTS."""
 
     def __init__(
         self,
@@ -139,16 +153,18 @@ class ClaudeVoiceBridge:
         self._record_proc: Optional[asyncio.subprocess.Process] = None
         self._play_proc: Optional[asyncio.subprocess.Process] = None
         self._running = False
-        self._speaking = False  # True while TTS is playing
-        self._interrupted = False  # User spoke during TTS
+        self._speaking = False
+        self._interrupted = False
+        self._last_activity = time.time()
+        self._sentences_spoken = 0  # Track how many sentences actually played (for transcript accuracy)
 
-        self.conversation: list[dict] = []  # {"role": "user"/"assistant", "content": "..."}
+        self.conversation: list[dict] = []
         self.on_conversation_done: Optional[callable] = None
         self._conversation_done = False
         self._transcript_file = None
+        self._filler_audio: Optional[bytes] = None
 
     def _log_transcript(self, role: str, text: str):
-        """Write a transcript entry to the log file."""
         if not self._transcript_file:
             os.makedirs(LOGS_DIR, exist_ok=True)
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -162,7 +178,6 @@ class ClaudeVoiceBridge:
         self._transcript_file.flush()
 
     async def start(self):
-        """Start the voice bridge."""
         if self._running:
             return
 
@@ -173,20 +188,21 @@ class ClaudeVoiceBridge:
             f"--rate={SCO_RATE}", f"--channels={CHANNELS}", "--format=s16", "-",
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
-        log.info(f"pw-record started (PID {self._record_proc.pid})")
-
         self._play_proc = await asyncio.create_subprocess_exec(
             "pw-play", f"--target={self.sco_sink}",
             f"--rate={SCO_RATE}", f"--channels={CHANNELS}", "--format=s16", "--latency=10ms", "-",
             stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
-        log.info(f"pw-play started (PID {self._play_proc.pid})")
 
         self._running = True
+        self._last_activity = time.time()
+
+        # Pre-synthesize filler audio in background
+        asyncio.create_task(self._presync_filler())
+
         log.info("Claude voice bridge running")
 
     async def stop(self):
-        """Stop the bridge."""
         if not self._running:
             return
         log.info("Stopping Claude voice bridge...")
@@ -207,65 +223,85 @@ class ClaudeVoiceBridge:
             self._transcript_file.write(f"\n# Call ended {datetime.now().isoformat()}\n")
             self._transcript_file.close()
             self._transcript_file = None
-
         log.info("Claude voice bridge stopped")
 
     async def run(self):
-        """Main loop: listen → transcribe → respond → speak."""
-        while self._running:
-            # 1. Listen for speech and capture utterance
-            pcm_data = await self._capture_utterance()
-            if not pcm_data or not self._running:
-                break
+        """Main loop: listen → transcribe → stream response → speak."""
+        # Start idle detection in background
+        idle_task = asyncio.create_task(self._idle_monitor())
 
-            duration_ms = len(pcm_data) / (SCO_RATE * SAMPLE_WIDTH) * 1000
-            if duration_ms < MIN_SPEECH_MS:
-                log.debug(f"Ignoring short audio ({duration_ms:.0f}ms)")
-                continue
+        try:
+            while self._running:
+                pcm_data = await self._capture_utterance()
+                if not pcm_data or not self._running:
+                    break
 
-            # 2. Transcribe with Whisper
-            transcript = await self._transcribe(pcm_data)
-            if not transcript or not transcript.strip():
-                continue
+                self._last_activity = time.time()
 
-            log.info(f"User: {transcript}")
-            self._log_transcript("user", transcript)
-            self.conversation.append({"role": "user", "content": transcript})
+                duration_ms = len(pcm_data) / (SCO_RATE * SAMPLE_WIDTH) * 1000
+                if duration_ms < MIN_SPEECH_MS:
+                    continue
 
-            # 3. Get Claude response
-            response = await self._get_claude_response()
-            if not response:
-                continue
+                # Transcribe
+                transcript = await self._transcribe(pcm_data)
+                if not transcript or not transcript.strip():
+                    continue
 
-            # Check for end-call signal
-            end_call = "[END_CALL]" in response
-            clean_response = response.replace("[END_CALL]", "").strip()
+                # Backchannel detection — ignore "mm-hmm" etc. during TTS
+                if self._speaking and is_backchannel(transcript):
+                    log.debug(f"Ignoring backchannel: {transcript}")
+                    continue
 
-            # Check for DTMF
-            dtmf_matches = re.findall(r"\[DTMF:([0-9*#]+)\]", clean_response)
-            clean_response = re.sub(r"\[DTMF:[0-9*#]+\]", "", clean_response).strip()
+                log.info(f"User: {transcript}")
+                self._log_transcript("user", transcript)
+                self.conversation.append({"role": "user", "content": transcript})
+                self._last_activity = time.time()
 
-            if clean_response:
-                log.info(f"AI: {clean_response}")
-                self._log_transcript("assistant", clean_response)
-                self.conversation.append({"role": "assistant", "content": clean_response})
+                # Stream Claude response + TTS
+                await self._stream_response_and_speak()
 
-                # 4. Speak response with TTS (sentence by sentence for low latency)
-                await self._speak_response(clean_response)
+        finally:
+            idle_task.cancel()
+            try:
+                await idle_task
+            except asyncio.CancelledError:
+                pass
 
-            # Handle DTMF
-            for digits in dtmf_matches:
-                log.info(f"Sending DTMF: {digits}")
-                await asyncio.get_event_loop().run_in_executor(
-                    None, lambda d=digits: Call.send_dtmf(d)
-                )
+    async def _idle_monitor(self):
+        """Monitor for idle (no speech) and send keepalive or hangup."""
+        warned = False
+        try:
+            while self._running:
+                await asyncio.sleep(5)
+                idle = time.time() - self._last_activity
 
-            if end_call:
-                log.info("Claude signaled end of call")
-                self._conversation_done = True
-                self._running = False
-                if self.on_conversation_done:
-                    self.on_conversation_done()
+                if idle > IDLE_HANGUP_SECONDS:
+                    log.info("Idle timeout — hanging up")
+                    await self._speak_text("Goodbye, it seems like you're no longer there.")
+                    self._conversation_done = True
+                    self._running = False
+                    if self.on_conversation_done:
+                        self.on_conversation_done()
+                    return
+
+                if idle > IDLE_WARNING_SECONDS and not warned:
+                    log.info("Idle warning — asking if still there")
+                    await self._speak_text("Are you still there?")
+                    warned = True
+
+                if idle < IDLE_WARNING_SECONDS:
+                    warned = False
+
+        except asyncio.CancelledError:
+            pass
+
+    async def _presync_filler(self):
+        """Pre-synthesize filler audio for low-latency playback."""
+        try:
+            self._filler_audio = await self._tts_to_pcm(FILLER_PHRASES[0])
+            log.debug("Filler audio pre-synthesized")
+        except Exception as e:
+            log.debug(f"Filler pre-synthesis failed: {e}")
 
     async def _capture_utterance(self) -> Optional[bytes]:
         """Capture audio until end-of-utterance (speech followed by silence)."""
@@ -279,35 +315,26 @@ class ClaudeVoiceBridge:
             if not chunk:
                 return None
 
-            # Run VAD
             is_speech = self._vad(chunk) >= SPEECH_THRESHOLD
 
             if is_speech:
                 if not speech_started:
                     speech_started = True
-                    log.debug("Speech started")
-                    # If we were playing TTS, mark as interrupted
                     if self._speaking:
                         self._interrupted = True
                         log.debug("User interrupted TTS")
                 silence_chunks = 0
                 audio_buffer.extend(chunk)
-
             elif speech_started:
                 silence_chunks += 1
-                audio_buffer.extend(chunk)  # Include trailing silence for context
-
+                audio_buffer.extend(chunk)
                 if silence_chunks >= silence_threshold:
-                    log.debug(f"End of utterance ({len(audio_buffer)} bytes)")
                     return bytes(audio_buffer)
-            # If no speech yet, just keep listening (discard audio)
 
         return None
 
     async def _transcribe(self, pcm_data: bytes) -> str:
-        """Transcribe PCM audio using OpenAI Whisper."""
         wav_data = pcm_to_wav_bytes(pcm_data)
-
         loop = asyncio.get_event_loop()
         try:
             result = await loop.run_in_executor(None, lambda: self._oai.audio.transcriptions.create(
@@ -319,90 +346,155 @@ class ClaudeVoiceBridge:
             log.error(f"Transcription error: {e}")
             return ""
 
-    async def _get_claude_response(self) -> str:
-        """Get a response from Claude via CLI."""
-        # Build conversation as a prompt
-        prompt_parts = []
-        for msg in self.conversation:
-            role = "User" if msg["role"] == "user" else "Assistant"
-            prompt_parts.append(f"{role}: {msg['content']}")
+    async def _stream_response_and_speak(self):
+        """Stream Claude response via CLI and TTS each sentence as it arrives."""
+        prompt = self._build_prompt()
 
-        conversation_text = "\n".join(prompt_parts)
-        full_prompt = f"""You are in a live phone call. Here is the conversation so far:
+        # Start Claude CLI with streaming JSON output
+        claude_proc = await asyncio.create_subprocess_exec(
+            "claude", "-p", prompt,
+            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
 
-{conversation_text}
-
-Respond as the Assistant. Remember: be concise (1-3 sentences), natural, same language as user.
-If the user said goodbye, add [END_CALL] at the end.
-If you need to press phone buttons, add [DTMF:digits].
-
-System prompt:
-{self.system_prompt}
-
-Your response (just the text, no "Assistant:" prefix):"""
-
-        loop = asyncio.get_event_loop()
-        try:
-            result = await loop.run_in_executor(None, lambda: subprocess.run(
-                ["claude", "-p", full_prompt],
-                capture_output=True, text=True, timeout=30,
-            ))
-            if result.returncode == 0:
-                return result.stdout.strip()
-            else:
-                log.error(f"Claude CLI error: {result.stderr[:200]}")
-                return ""
-        except subprocess.TimeoutExpired:
-            log.error("Claude CLI timed out")
-            return ""
-        except Exception as e:
-            log.error(f"Claude error: {e}")
-            return ""
-
-    async def _speak_response(self, text: str):
-        """Convert text to speech and play through phone, sentence by sentence."""
-        # Split into sentences for lower latency
-        sentences = re.split(r'(?<=[.!?،؟])\s+', text)
-        sentences = [s.strip() for s in sentences if s.strip()]
-
-        # If short enough, send as one chunk
-        if len(text) < 100 or len(sentences) <= 1:
-            sentences = [text]
-
+        full_response = ""
+        sentence_buffer = ""
         self._speaking = True
         self._interrupted = False
+        self._sentences_spoken = 0
+        filler_task = None
 
-        for sentence in sentences:
-            if self._interrupted or not self._running:
-                log.debug("TTS interrupted, stopping playback")
-                break
+        # Start filler timer — play filler audio if Claude takes too long
+        if self._filler_audio:
+            filler_task = asyncio.create_task(self._play_filler_after_delay())
 
+        try:
+            while True:
+                line = await claude_proc.stdout.readline()
+                if not line:
+                    break
+
+                try:
+                    event = json.loads(line)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+
+                # Extract text deltas from stream events
+                if event.get("type") == "stream_event":
+                    inner = event.get("event", {})
+                    if inner.get("type") == "content_block_delta":
+                        delta = inner.get("delta", {})
+                        if delta.get("type") == "text_delta":
+                            text = delta.get("text", "")
+                            if text:
+                                full_response += text
+                                sentence_buffer += text
+
+                                # Check for sentence boundaries
+                                sentences = re.split(r'(?<=[.!?،؟])\s+', sentence_buffer)
+                                if len(sentences) > 1:
+                                    # All but last are complete sentences
+                                    for sent in sentences[:-1]:
+                                        sent = sent.strip()
+                                        if sent and not self._interrupted:
+                                            # Cancel filler if we're about to speak real content
+                                            if filler_task and not filler_task.done():
+                                                filler_task.cancel()
+                                                filler_task = None
+                                            await self._speak_text(sent)
+                                            self._sentences_spoken += 1
+                                    sentence_buffer = sentences[-1]
+
+                elif event.get("type") == "result":
+                    break
+
+                if self._interrupted:
+                    break
+
+        except Exception as e:
+            log.error(f"Claude streaming error: {e}")
+        finally:
+            if filler_task and not filler_task.done():
+                filler_task.cancel()
+
+            # Speak any remaining text in buffer
+            remaining = sentence_buffer.strip()
+            if remaining and not self._interrupted:
+                await self._speak_text(remaining)
+                self._sentences_spoken += 1
+
+            self._speaking = False
+
+            # Wait for claude process to finish
             try:
-                pcm_16k = await self._tts_to_pcm(sentence)
-                if pcm_16k and self._play_proc and self._play_proc.stdin:
-                    self._play_proc.stdin.write(pcm_16k)
-                    await self._play_proc.stdin.drain()
-            except Exception as e:
-                log.error(f"TTS playback error: {e}")
+                await asyncio.wait_for(claude_proc.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                claude_proc.kill()
 
-        self._speaking = False
+        # Process the full response
+        clean_response = full_response.replace("[END_CALL]", "").strip()
+        clean_response = re.sub(r"\[DTMF:[0-9*#]+\]", "", clean_response).strip()
+
+        # Transcript accuracy: if interrupted, record only what was actually spoken
+        if self._interrupted and self._sentences_spoken > 0:
+            sentences = re.split(r'(?<=[.!?،؟])\s+', clean_response)
+            actually_spoken = " ".join(sentences[:self._sentences_spoken])
+            if actually_spoken:
+                log.info(f"AI (interrupted after {self._sentences_spoken} sentences): {actually_spoken}")
+                self._log_transcript("assistant", f"{actually_spoken} [interrupted]")
+                self.conversation.append({"role": "assistant", "content": actually_spoken})
+        elif clean_response:
+            log.info(f"AI: {clean_response}")
+            self._log_transcript("assistant", clean_response)
+            self.conversation.append({"role": "assistant", "content": clean_response})
+
+        # Handle DTMF
+        for digits in re.findall(r"\[DTMF:([0-9*#]+)\]", full_response):
+            log.info(f"Sending DTMF: {digits}")
+            await asyncio.get_event_loop().run_in_executor(None, lambda d=digits: Call.send_dtmf(d))
+
+        # Handle end-call
+        if "[END_CALL]" in full_response:
+            log.info("Claude signaled end of call")
+            self._conversation_done = True
+            self._running = False
+            if self.on_conversation_done:
+                self.on_conversation_done()
+
+        self._last_activity = time.time()
+
+    async def _play_filler_after_delay(self):
+        """Wait, then play filler audio if still waiting for Claude."""
+        try:
+            await asyncio.sleep(FILLER_DELAY_SECONDS)
+            if self._speaking and not self._interrupted and self._filler_audio:
+                log.debug("Playing filler audio")
+                if self._play_proc and self._play_proc.stdin:
+                    self._play_proc.stdin.write(self._filler_audio)
+                    await self._play_proc.stdin.drain()
+        except asyncio.CancelledError:
+            pass
+
+    async def _speak_text(self, text: str):
+        """Convert text to speech and play."""
+        if self._interrupted or not self._running:
+            return
+        pcm = await self._tts_to_pcm(text)
+        if pcm and self._play_proc and self._play_proc.stdin and not self._interrupted:
+            self._play_proc.stdin.write(pcm)
+            await self._play_proc.stdin.drain()
 
     async def _tts_to_pcm(self, text: str) -> Optional[bytes]:
-        """Convert text to 16kHz PCM using OpenAI TTS with streaming."""
         loop = asyncio.get_event_loop()
 
         def _generate():
             chunks = []
             with self._oai.audio.speech.with_streaming_response.create(
-                model=TTS_MODEL,
-                voice=self.tts_voice,
-                input=text,
-                response_format="pcm",  # Raw 24kHz s16le PCM
+                model=TTS_MODEL, voice=self.tts_voice, input=text, response_format="pcm",
             ) as response:
                 for chunk in response.iter_bytes(4096):
                     chunks.append(chunk)
-            raw_24k = b"".join(chunks)
-            return resample_24k_to_16k_simple(raw_24k)
+            return resample_24k_to_16k_simple(b"".join(chunks))
 
         try:
             return await loop.run_in_executor(None, _generate)
@@ -410,13 +502,31 @@ Your response (just the text, no "Assistant:" prefix):"""
             log.error(f"TTS error: {e}")
             return None
 
+    def _build_prompt(self) -> str:
+        parts = []
+        for msg in self.conversation:
+            role = "User" if msg["role"] == "user" else "Assistant"
+            parts.append(f"{role}: {msg['content']}")
 
-# === CLI ===
+        conversation_text = "\n".join(parts)
+        return (
+            f"You are in a live phone call. Here is the conversation so far:\n\n"
+            f"{conversation_text}\n\n"
+            f"Respond as the Assistant. Be concise (1-3 sentences), natural, same language as user.\n"
+            f"No markdown, no bullet points, no numbered lists. Write numbers as words.\n"
+            f"If the user said goodbye, add [END_CALL] at the end.\n"
+            f"If you need to press phone buttons, add [DTMF:digits].\n\n"
+            f"System prompt:\n{self.system_prompt}\n\n"
+            f"Your response (just the text, no prefix):"
+        )
+
+
+# === CLI helpers (unchanged) ===
 
 
 def find_sco_nodes():
-    """Find SCO sink/source node names from pw-dump."""
     import json as _json
+
     mac_underscored = PHONE_MAC.replace(":", "_")
     result = _run(["pw-dump"], timeout=5)
     try:
@@ -436,7 +546,6 @@ def find_sco_nodes():
 
 
 def detect_incoming_call():
-    """Check for incoming ringing call."""
     try:
         dump = _adb("shell", "dumpsys telecom", timeout=5)
     except Exception:
@@ -490,43 +599,24 @@ async def run_outgoing(args):
     print(f"Call connected: {call}")
 
     bridge = ClaudeVoiceBridge(
-        sco_sink=call.sco_nodes.sink,
-        sco_source=call.sco_nodes.source,
-        system_prompt=system_prompt,
-        openai_api_key=api_key,
-        tts_voice=args.voice,
+        sco_sink=call.sco_nodes.sink, sco_source=call.sco_nodes.source,
+        system_prompt=system_prompt, openai_api_key=api_key, tts_voice=args.voice,
     )
 
     stop_event = asyncio.Event()
-
-    def on_signal():
-        stop_event.set()
-
-    def on_done():
-        stop_event.set()
-
     loop = asyncio.get_event_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, on_signal)
-    bridge.on_conversation_done = on_done
+        loop.add_signal_handler(sig, lambda: stop_event.set())
+    bridge.on_conversation_done = lambda: stop_event.set()
 
     try:
         await bridge.start()
         print("Claude voice call started. Press Ctrl+C to stop.\n")
-
         run_task = asyncio.create_task(bridge.run())
-
-        if args.max_duration:
-            done, _ = await asyncio.wait(
-                [run_task, asyncio.create_task(stop_event.wait())],
-                timeout=args.max_duration,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-        else:
-            await asyncio.wait(
-                [run_task, asyncio.create_task(stop_event.wait())],
-                return_when=asyncio.FIRST_COMPLETED,
-            )
+        await asyncio.wait(
+            [run_task, asyncio.create_task(stop_event.wait())],
+            timeout=args.max_duration, return_when=asyncio.FIRST_COMPLETED,
+        )
     finally:
         if bridge._conversation_done:
             await asyncio.sleep(2)
@@ -544,16 +634,11 @@ async def run_listen(args):
         return
 
     print("\nListening for incoming calls (Claude mode)... Ctrl+C to stop\n")
-
     stop = False
-
-    def on_signal():
-        nonlocal stop
-        stop = True
 
     loop = asyncio.get_event_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, on_signal)
+        loop.add_signal_handler(sig, lambda: setattr(stop, '__bool__', lambda: True) or None)
 
     system_prompt = build_system_prompt(args.instructions or "")
 
@@ -573,8 +658,7 @@ async def run_listen(args):
 
             bridge = ClaudeVoiceBridge(
                 sco_sink=sink, sco_source=source,
-                system_prompt=system_prompt,
-                openai_api_key=api_key, tts_voice=args.voice,
+                system_prompt=system_prompt, openai_api_key=api_key, tts_voice=args.voice,
             )
             stop_event = asyncio.Event()
             bridge.on_conversation_done = lambda: stop_event.set()
@@ -582,17 +666,10 @@ async def run_listen(args):
             try:
                 await bridge.start()
                 run_task = asyncio.create_task(bridge.run())
-                if args.max_duration:
-                    await asyncio.wait(
-                        [run_task, asyncio.create_task(stop_event.wait())],
-                        timeout=args.max_duration,
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
-                else:
-                    await asyncio.wait(
-                        [run_task, asyncio.create_task(stop_event.wait())],
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
+                await asyncio.wait(
+                    [run_task, asyncio.create_task(stop_event.wait())],
+                    timeout=args.max_duration, return_when=asyncio.FIRST_COMPLETED,
+                )
             finally:
                 if bridge._conversation_done:
                     await asyncio.sleep(2)
@@ -620,7 +697,9 @@ def _print_summary(bridge, duration):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
-    parser = argparse.ArgumentParser(description="Voice call with Claude (Whisper STT + Claude CLI + OpenAI TTS)")
+    parser = argparse.ArgumentParser(
+        description="Voice call with Claude (Whisper STT + Claude CLI streaming + OpenAI TTS)"
+    )
     parser.add_argument("number", nargs="?", default=None, help="Phone number (E.164)")
     parser.add_argument("--listen", action="store_true", help="Listen for incoming calls")
     parser.add_argument("-i", "--instructions", default=None, help="Task-specific instructions")
