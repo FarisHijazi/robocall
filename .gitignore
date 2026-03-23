@@ -219,3 +219,6 @@ __marimo__/
 *.wav
 *.png
 tmp/
+
+# Call transcript logs
+logs/

@@ -26,6 +26,7 @@ import signal
 import subprocess
 import time
 import wave
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -37,6 +38,7 @@ from robocall import Call, Robocall, _adb, _run
 log = logging.getLogger("robocall.claude_call")
 
 PHONE_MAC = "64:A2:F9:B8:21:94"
+LOGS_DIR = os.path.join(os.path.dirname(__file__), "logs")
 SCO_RATE = 16000
 CHANNELS = 1
 SAMPLE_WIDTH = 2  # s16le
@@ -143,6 +145,21 @@ class ClaudeVoiceBridge:
         self.conversation: list[dict] = []  # {"role": "user"/"assistant", "content": "..."}
         self.on_conversation_done: Optional[callable] = None
         self._conversation_done = False
+        self._transcript_file = None
+
+    def _log_transcript(self, role: str, text: str):
+        """Write a transcript entry to the log file."""
+        if not self._transcript_file:
+            os.makedirs(LOGS_DIR, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            path = os.path.join(LOGS_DIR, f"claude_{ts}.log")
+            self._transcript_file = open(path, "a", encoding="utf-8")  # noqa: SIM115
+            self._transcript_file.write(f"# Claude voice call started {datetime.now().isoformat()}\n\n")
+            log.info(f"Transcript log: {path}")
+        ts = datetime.now().strftime("%H:%M:%S")
+        prefix = "USER" if role == "user" else "AI"
+        self._transcript_file.write(f"[{ts}] [{prefix}] {text}\n")
+        self._transcript_file.flush()
 
     async def start(self):
         """Start the voice bridge."""
@@ -186,6 +203,11 @@ class ClaudeVoiceBridge:
 
         self._record_proc = None
         self._play_proc = None
+        if self._transcript_file:
+            self._transcript_file.write(f"\n# Call ended {datetime.now().isoformat()}\n")
+            self._transcript_file.close()
+            self._transcript_file = None
+
         log.info("Claude voice bridge stopped")
 
     async def run(self):
@@ -207,6 +229,7 @@ class ClaudeVoiceBridge:
                 continue
 
             log.info(f"User: {transcript}")
+            self._log_transcript("user", transcript)
             self.conversation.append({"role": "user", "content": transcript})
 
             # 3. Get Claude response
@@ -224,6 +247,7 @@ class ClaudeVoiceBridge:
 
             if clean_response:
                 log.info(f"AI: {clean_response}")
+                self._log_transcript("assistant", clean_response)
                 self.conversation.append({"role": "assistant", "content": clean_response})
 
                 # 4. Speak response with TTS (sentence by sentence for low latency)

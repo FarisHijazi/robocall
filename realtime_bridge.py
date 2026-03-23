@@ -10,12 +10,16 @@ import audioop
 import base64
 import json
 import logging
+import os
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Optional
 
 import websockets
 
 log = logging.getLogger("robocall.realtime")
+
+LOGS_DIR = os.path.join(os.path.dirname(__file__), "logs")
 
 # Audio constants
 SCO_RATE = 16000  # Bluetooth HFP mSBC
@@ -115,6 +119,21 @@ class RealtimeBridge:
         self.on_transcript: Optional[callable] = None  # callback(role, text)
         self.on_conversation_done: Optional[callable] = None  # callback() — called when AI detects end of conversation
         self._conversation_done = False
+        self._transcript_file = None
+
+    def _log_transcript(self, role: str, text: str):
+        """Write a transcript entry to the log file."""
+        if not self._transcript_file:
+            os.makedirs(LOGS_DIR, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            path = os.path.join(LOGS_DIR, f"realtime_{ts}.log")
+            self._transcript_file = open(path, "a", encoding="utf-8")  # noqa: SIM115
+            self._transcript_file.write(f"# Realtime API call started {datetime.now().isoformat()}\n\n")
+            log.info(f"Transcript log: {path}")
+        ts = datetime.now().strftime("%H:%M:%S")
+        prefix = "USER" if role == "user" else "AI"
+        self._transcript_file.write(f"[{ts}] [{prefix}] {text}\n")
+        self._transcript_file.flush()
 
     async def preconnect(self):
         """Pre-connect to OpenAI WebSocket and configure the session.
@@ -222,6 +241,13 @@ class RealtimeBridge:
 
         self._record_proc = None
         self._play_proc = None
+
+        # Close transcript log
+        if self._transcript_file:
+            self._transcript_file.write(f"\n# Call ended {datetime.now().isoformat()}\n")
+            self._transcript_file.close()
+            self._transcript_file = None
+
         log.info("Realtime bridge stopped")
 
     async def run_until_done(self):
@@ -378,6 +404,7 @@ class RealtimeBridge:
                     text = event.get("transcript", "")
                     if text:
                         self.transcript.append(TranscriptEntry(role="assistant", text=text))
+                        self._log_transcript("assistant", text)
                         log.info(f"AI: {text}")
                         if self.on_transcript:
                             self.on_transcript("assistant", text)
@@ -386,6 +413,7 @@ class RealtimeBridge:
                     text = event.get("transcript", "")
                     if text:
                         self.transcript.append(TranscriptEntry(role="user", text=text))
+                        self._log_transcript("user", text)
                         log.info(f"User: {text}")
                         if self.on_transcript:
                             self.on_transcript("user", text)

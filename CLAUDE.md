@@ -59,6 +59,7 @@ adb shell "input keyevent KEYCODE_ENDCALL"
 - SIM signal (mobily1) is flaky — scripts must retry with 30s waits
 - NEVER toggle airplane mode — kills wireless ADB connection
 - Call state tracked via `dumpsys telecom` TC@ID entries
+- All call transcripts are logged to `logs/` (realtime_*.log, claude_*.log)
 
 ### AI voice call
 ```bash
