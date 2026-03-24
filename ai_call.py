@@ -263,6 +263,13 @@ async def _run_bridge(bridge, call, max_duration):
         await bridge.start_audio()
         print("AI conversation started. Press Ctrl+C to stop.\n")
 
+        async def _watch_bridge():
+            while bridge._running:
+                await asyncio.sleep(0.5)
+            stop_event.set()
+
+        watch_task = asyncio.create_task(_watch_bridge())
+
         if max_duration:
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=max_duration)
@@ -271,10 +278,11 @@ async def _run_bridge(bridge, call, max_duration):
         else:
             await stop_event.wait()
 
+        watch_task.cancel()
+
     except Exception as e:
         log.error(f"Error: {e}")
     finally:
-        # Wait briefly for any final audio to play out
         if bridge._conversation_done:
             await asyncio.sleep(2)
         await bridge.stop()
@@ -303,6 +311,14 @@ async def _run_bridge_standalone(bridge, max_duration):
         await bridge.start_audio()
         log.info("AI conversation started on incoming call")
 
+        # Monitor bridge — if it stops (caller hung up, error, etc.), set stop_event
+        async def _watch_bridge():
+            while bridge._running:
+                await asyncio.sleep(0.5)
+            stop_event.set()
+
+        watch_task = asyncio.create_task(_watch_bridge())
+
         if max_duration:
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=max_duration)
@@ -310,6 +326,8 @@ async def _run_bridge_standalone(bridge, max_duration):
                 log.info(f"Max duration ({max_duration}s) reached")
         else:
             await stop_event.wait()
+
+        watch_task.cancel()
 
     except Exception as e:
         log.error(f"Error: {e}")
@@ -353,9 +371,9 @@ def main():
         default=None,
         help="System instructions for the AI",
     )
-    parser.add_argument("--voice", default="alloy", help="Voice: alloy, ash, ballad, coral, echo, sage, shimmer, verse")
+    parser.add_argument("--voice", default="Cedar", help="Voice: alloy, ash, ballad, coral, echo, sage, shimmer, verse")
     parser.add_argument("--language", default="ar", help="Language code (default: ar)")
-    parser.add_argument("--model", default="gpt-4o-realtime-preview", help="OpenAI model")
+    parser.add_argument("--model", default="gpt-realtime-1.5", help="OpenAI model")
     parser.add_argument("--timeout", type=int, default=90, help="Call answer timeout (seconds)")
     parser.add_argument("--max-duration", type=float, default=300, help="Max call duration in seconds (default: 300)")
     args = parser.parse_args()
