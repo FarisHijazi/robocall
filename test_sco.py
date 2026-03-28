@@ -7,12 +7,11 @@ This script:
 
 SCO is the audio transport for Bluetooth HFP (phone calls).
 """
+
 import socket
-import struct
 import sys
 import time
 import wave
-import os
 
 # Bluetooth SCO socket constants
 BTPROTO_SCO = 2  # SCO protocol number
@@ -60,18 +59,18 @@ def record_audio(sock, filename, duration=5):
 
     # SCO audio is typically 8kHz or 16kHz, 16-bit, mono
     # mSBC (wideband) = 16kHz, CVSD (narrowband) = 8kHz
-    raw_data = b''.join(frames)
+    raw_data = b"".join(frames)
     print(f"Recorded {len(raw_data)} bytes ({len(frames)} frames)")
 
     # Save as raw PCM first
-    raw_filename = filename.replace('.wav', '.raw')
-    with open(raw_filename, 'wb') as f:
+    raw_filename = filename.replace(".wav", ".raw")
+    with open(raw_filename, "wb") as f:
         f.write(raw_data)
     print(f"Raw PCM saved to {raw_filename}")
 
     # Try to save as WAV (8kHz mono 16-bit as default)
     try:
-        with wave.open(filename, 'wb') as wf:
+        with wave.open(filename, "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)  # 16-bit
             wf.setframerate(8000)  # 8kHz for CVSD, 16kHz for mSBC
@@ -87,14 +86,14 @@ def play_audio(sock, filename):
     """Play a WAV file into the SCO socket."""
     print(f"Playing {filename} into call...")
 
-    with wave.open(filename, 'rb') as wf:
+    with wave.open(filename, "rb") as wf:
         data = wf.readframes(wf.getnframes())
 
     # Send in chunks matching SCO MTU (typically 48 or 60 bytes)
     chunk_size = 48
     sent = 0
     for i in range(0, len(data), chunk_size):
-        chunk = data[i:i + chunk_size]
+        chunk = data[i : i + chunk_size]
         try:
             sock.send(chunk)
             sent += len(chunk)

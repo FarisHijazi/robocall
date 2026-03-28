@@ -191,10 +191,19 @@ def start_ai_call(
 
     full_instructions = build_instructions(task_instructions)
     cmd = [
-        "uv", "run", "--project", "/home/faris/robocall",
-        "python", "/home/faris/robocall/ai_call.py",
-        number, "--voice", voice, "--max-duration", str(max_duration),
-        "-i", full_instructions,
+        "uv",
+        "run",
+        "--project",
+        "/home/faris/robocall",
+        "python",
+        "/home/faris/robocall/ai_call.py",
+        number,
+        "--voice",
+        voice,
+        "--max-duration",
+        str(max_duration),
+        "-i",
+        full_instructions,
     ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -222,10 +231,19 @@ def start_listener(
 
     full_instructions = build_instructions(task_instructions)
     cmd = [
-        "uv", "run", "--project", "/home/faris/robocall",
-        "python", "/home/faris/robocall/ai_call.py",
-        "--listen", "--voice", voice, "--max-duration", str(max_duration),
-        "-i", full_instructions,
+        "uv",
+        "run",
+        "--project",
+        "/home/faris/robocall",
+        "python",
+        "/home/faris/robocall/ai_call.py",
+        "--listen",
+        "--voice",
+        voice,
+        "--max-duration",
+        str(max_duration),
+        "-i",
+        full_instructions,
     ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -256,10 +274,19 @@ def start_claude_call(
 
     full_prompt = build_system_prompt(task_instructions)
     cmd = [
-        "uv", "run", "--project", "/home/faris/robocall",
-        "python", "/home/faris/robocall/claude_call.py",
-        number, "--voice", voice, "--max-duration", str(max_duration),
-        "-i", full_prompt,
+        "uv",
+        "run",
+        "--project",
+        "/home/faris/robocall",
+        "python",
+        "/home/faris/robocall/claude_call.py",
+        number,
+        "--voice",
+        voice,
+        "--max-duration",
+        str(max_duration),
+        "-i",
+        full_prompt,
     ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -285,10 +312,19 @@ def start_claude_listener(
 
     full_prompt = build_system_prompt(task_instructions)
     cmd = [
-        "uv", "run", "--project", "/home/faris/robocall",
-        "python", "/home/faris/robocall/claude_call.py",
-        "--listen", "--voice", voice, "--max-duration", str(max_duration),
-        "-i", full_prompt,
+        "uv",
+        "run",
+        "--project",
+        "/home/faris/robocall",
+        "python",
+        "/home/faris/robocall/claude_call.py",
+        "--listen",
+        "--voice",
+        voice,
+        "--max-duration",
+        str(max_duration),
+        "-i",
+        full_prompt,
     ]
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

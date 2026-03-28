@@ -82,6 +82,7 @@ def _adb(*args: str, timeout: int = 10) -> str:
 @dataclass
 class SCONodes:
     """PipeWire SCO node names discovered during a call."""
+
     sink: str  # PC → phone (what the callee hears)
     source: str  # phone → PC (what the callee says)
 
@@ -89,6 +90,7 @@ class SCONodes:
 @dataclass
 class Recording:
     """A call recording."""
+
     path: str
     duration: float = 0.0
     max_amplitude: int = 0
@@ -98,6 +100,7 @@ class Recording:
         """Analyze the recording for audio content."""
         try:
             import struct
+
             w = wave.open(self.path, "rb")
             frames = w.getnframes()
             rate = w.getframerate()
@@ -291,8 +294,7 @@ class Call:
 
         log.info(f"Recording to {output}...")
         self._record_proc = subprocess.Popen(
-            ["pw-record", f"--target={self.sco_nodes.source}",
-             "--rate=16000", "--channels=1", output],
+            ["pw-record", f"--target={self.sco_nodes.source}", "--rate=16000", "--channels=1", output],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
@@ -347,10 +349,18 @@ class Call:
         """
         # Android keycodes for DTMF
         keycode_map = {
-            "0": "KEYCODE_0", "1": "KEYCODE_1", "2": "KEYCODE_2",
-            "3": "KEYCODE_3", "4": "KEYCODE_4", "5": "KEYCODE_5",
-            "6": "KEYCODE_6", "7": "KEYCODE_7", "8": "KEYCODE_8",
-            "9": "KEYCODE_9", "*": "KEYCODE_STAR", "#": "KEYCODE_POUND",
+            "0": "KEYCODE_0",
+            "1": "KEYCODE_1",
+            "2": "KEYCODE_2",
+            "3": "KEYCODE_3",
+            "4": "KEYCODE_4",
+            "5": "KEYCODE_5",
+            "6": "KEYCODE_6",
+            "7": "KEYCODE_7",
+            "8": "KEYCODE_8",
+            "9": "KEYCODE_9",
+            "*": "KEYCODE_STAR",
+            "#": "KEYCODE_POUND",
         }
         for digit in digits:
             keycode = keycode_map.get(digit)
@@ -359,6 +369,7 @@ class Call:
                 log.info(f"DTMF: {digit}")
                 if delay_ms > 0:
                     import time
+
                     time.sleep(delay_ms / 1000.0)
             else:
                 log.warning(f"Invalid DTMF digit: {digit}")
@@ -536,13 +547,20 @@ class Robocall:
         for attempt in range(self.max_call_retries):
             try:
                 return self._attempt_call(
-                    to, audio_file, record, record_duration,
-                    extra_record_seconds, recording_output, timeout,
+                    to,
+                    audio_file,
+                    record,
+                    record_duration,
+                    extra_record_seconds,
+                    recording_output,
+                    timeout,
                 )
             except NoSignalError:
                 if attempt < self.max_call_retries - 1:
-                    log.warning(f"Signal lost, waiting {self.signal_retry_delay}s before retry "
-                                f"({attempt + 1}/{self.max_call_retries})")
+                    log.warning(
+                        f"Signal lost, waiting {self.signal_retry_delay}s before retry "
+                        f"({attempt + 1}/{self.max_call_retries})"
+                    )
                     time.sleep(self.signal_retry_delay)
                     self.wait_for_signal()
                 else:
@@ -652,5 +670,4 @@ if __name__ == "__main__":
 
     if call.recordings:
         for rec in call.recordings:
-            print(f"Recording: {rec.path} ({rec.duration:.1f}s, "
-                  f"{'has audio' if rec.has_audio else 'silent'})")
+            print(f"Recording: {rec.path} ({rec.duration:.1f}s, {'has audio' if rec.has_audio else 'silent'})")

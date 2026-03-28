@@ -34,24 +34,22 @@ Usage (mirrors Twilio's API):
 
 import logging
 import os
-import re
 import subprocess
 import tempfile
-import threading
 import time
 import uuid
-from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Optional
 from xml.etree import ElementTree
 
 from robocall import (
     Call as RawCall,
+)
+from robocall import (
     CallStatus,
+    Recording,
     Robocall,
     RobocallError,
-    Recording,
 )
 
 log = logging.getLogger("robocall.twilio")
@@ -90,14 +88,16 @@ class VoiceResponse:
         trim: str = "trim-silence",
         recording_status_callback: Optional[str] = None,
     ) -> "VoiceResponse":
-        self._verbs.append({
-            "verb": "Record",
-            "timeout": timeout,
-            "max_length": max_length,
-            "play_beep": play_beep,
-            "trim": trim,
-            "recording_status_callback": recording_status_callback,
-        })
+        self._verbs.append(
+            {
+                "verb": "Record",
+                "timeout": timeout,
+                "max_length": max_length,
+                "play_beep": play_beep,
+                "trim": trim,
+                "recording_status_callback": recording_status_callback,
+            }
+        )
         return self
 
     def hangup(self) -> "VoiceResponse":
@@ -142,20 +142,22 @@ def _tts_to_wav(text: str, output: str, voice: str = "default", lang: str = "en-
     """
     # Try piper first (fast, good quality, local)
     try:
-        result = subprocess.run(
-            ["which", "piper"], capture_output=True, text=True
-        )
+        result = subprocess.run(["which", "piper"], capture_output=True, text=True)
         if result.returncode == 0:
             proc = subprocess.run(
                 ["piper", "--model", "en_US-lessac-medium", "--output_file", output],
-                input=text, capture_output=True, text=True, timeout=30,
+                input=text,
+                capture_output=True,
+                text=True,
+                timeout=30,
             )
             if proc.returncode == 0 and os.path.exists(output):
                 # Convert to mono 16kHz
                 mono = output.replace(".wav", "_mono16k.wav")
                 subprocess.run(
                     ["ffmpeg", "-y", "-i", output, "-ac", "1", "-ar", "16000", mono],
-                    capture_output=True, timeout=30,
+                    capture_output=True,
+                    timeout=30,
                 )
                 if os.path.exists(mono):
                     os.replace(mono, output)
@@ -167,14 +169,16 @@ def _tts_to_wav(text: str, output: str, voice: str = "default", lang: str = "en-
     try:
         subprocess.run(
             ["espeak-ng", "-w", output, "-v", lang, text],
-            capture_output=True, timeout=30,
+            capture_output=True,
+            timeout=30,
         )
         if os.path.exists(output):
             # Convert to mono 16kHz
             mono = output.replace(".wav", "_mono16k.wav")
             subprocess.run(
                 ["ffmpeg", "-y", "-i", output, "-ac", "1", "-ar", "16000", mono],
-                capture_output=True, timeout=30,
+                capture_output=True,
+                timeout=30,
             )
             if os.path.exists(mono):
                 os.replace(mono, output)
@@ -182,7 +186,7 @@ def _tts_to_wav(text: str, output: str, voice: str = "default", lang: str = "en-
     except (subprocess.TimeoutExpired, FileNotFoundError):
         pass
 
-    raise TwiMLError(f"No TTS engine available. Install piper or espeak-ng.")
+    raise TwiMLError("No TTS engine available. Install piper or espeak-ng.")
 
 
 # === Twilio-compatible Call resource ===
@@ -297,7 +301,6 @@ class CallsResource:
         audio_file = None
         twiml_verbs = None
         should_record = record
-        should_hangup = True
 
         # Parse TwiML if provided
         if twiml:
@@ -339,37 +342,43 @@ class CallsResource:
         for elem in root:
             tag = elem.tag
             if tag == "Say":
-                verbs.append({
-                    "verb": "Say",
-                    "text": elem.text or "",
-                    "voice": elem.get("voice", "default"),
-                    "language": elem.get("language", "en-US"),
-                    "loop": int(elem.get("loop", "1")),
-                })
+                verbs.append(
+                    {
+                        "verb": "Say",
+                        "text": elem.text or "",
+                        "voice": elem.get("voice", "default"),
+                        "language": elem.get("language", "en-US"),
+                        "loop": int(elem.get("loop", "1")),
+                    }
+                )
             elif tag == "Play":
-                verbs.append({
-                    "verb": "Play",
-                    "url": elem.text or "",
-                    "loop": int(elem.get("loop", "1")),
-                })
+                verbs.append(
+                    {
+                        "verb": "Play",
+                        "url": elem.text or "",
+                        "loop": int(elem.get("loop", "1")),
+                    }
+                )
             elif tag == "Pause":
-                verbs.append({
-                    "verb": "Pause",
-                    "length": int(elem.get("length", "1")),
-                })
+                verbs.append(
+                    {
+                        "verb": "Pause",
+                        "length": int(elem.get("length", "1")),
+                    }
+                )
             elif tag == "Record":
-                verbs.append({
-                    "verb": "Record",
-                    "timeout": int(elem.get("timeout", "5")),
-                    "max_length": int(elem.get("maxLength", "3600")),
-                })
+                verbs.append(
+                    {
+                        "verb": "Record",
+                        "timeout": int(elem.get("timeout", "5")),
+                        "max_length": int(elem.get("maxLength", "3600")),
+                    }
+                )
             elif tag == "Hangup":
                 verbs.append({"verb": "Hangup"})
         return verbs
 
-    def _execute_twiml(
-        self, to: str, verbs: list[dict], timeout: int, record: bool
-    ) -> CallInstance:
+    def _execute_twiml(self, to: str, verbs: list[dict], timeout: int, record: bool) -> CallInstance:
         """Execute TwiML verbs on a call."""
         # Make the call first (no audio, no record yet)
         raw_call = self._rc.call(to=to, timeout=timeout)
@@ -431,7 +440,9 @@ class CallsResource:
         output = os.path.join(tempfile.gettempdir(), f"robocall_dl_{uuid.uuid4().hex[:8]}.wav")
         result = subprocess.run(
             ["curl", "-sL", "-o", output, url],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True,
+            text=True,
+            timeout=30,
         )
         if result.returncode != 0:
             raise RobocallError(f"Failed to download {url}: {result.stderr}")

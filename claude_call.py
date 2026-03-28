@@ -55,9 +55,25 @@ IDLE_HANGUP_SECONDS = 45
 
 # Backchannel patterns (short utterances to ignore during TTS)
 BACKCHANNEL_PATTERNS = [
-    r"mm+[- ]?hm+", r"uh[- ]?huh", r"yeah+", r"yep", r"ok+", r"okay",
-    r"right", r"sure", r"hmm+", r"ah+", r"oh+", r"i see",
-    r"أها", r"آه", r"أوكي", r"تمام", r"أيوا", r"ايوا", r"هم+",
+    r"mm+[- ]?hm+",
+    r"uh[- ]?huh",
+    r"yeah+",
+    r"yep",
+    r"ok+",
+    r"okay",
+    r"right",
+    r"sure",
+    r"hmm+",
+    r"ah+",
+    r"oh+",
+    r"i see",
+    r"أها",
+    r"آه",
+    r"أوكي",
+    r"تمام",
+    r"أيوا",
+    r"ايوا",
+    r"هم+",
 ]
 BACKCHANNEL_RE = [re.compile(rf"^\s*{p}\s*[.!?]*\s*$", re.IGNORECASE) for p in BACKCHANNEL_PATTERNS]
 
@@ -199,14 +215,25 @@ class ClaudeVoiceBridge:
         log.info("Starting Claude voice bridge...")
 
         self._record_proc = await asyncio.create_subprocess_exec(
-            "pw-record", f"--target={self.sco_source}",
-            f"--rate={SCO_RATE}", f"--channels={CHANNELS}", "--format=s16", "-",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            "pw-record",
+            f"--target={self.sco_source}",
+            f"--rate={SCO_RATE}",
+            f"--channels={CHANNELS}",
+            "--format=s16",
+            "-",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
         self._play_proc = await asyncio.create_subprocess_exec(
-            "pw-play", f"--target={self.sco_sink}",
-            f"--rate={SCO_RATE}", f"--channels={CHANNELS}", "--format=s16", "--latency=10ms", "-",
-            stdin=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            "pw-play",
+            f"--target={self.sco_sink}",
+            f"--rate={SCO_RATE}",
+            f"--channels={CHANNELS}",
+            "--format=s16",
+            "--latency=10ms",
+            "-",
+            stdin=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
 
         self._running = True
@@ -352,10 +379,13 @@ class ClaudeVoiceBridge:
         wav_data = pcm_to_wav_bytes(pcm_data)
         loop = asyncio.get_event_loop()
         try:
-            result = await loop.run_in_executor(None, lambda: self._oai.audio.transcriptions.create(
-                model="gpt-4o-transcribe",
-                file=("audio.wav", wav_data, "audio/wav"),
-            ))
+            result = await loop.run_in_executor(
+                None,
+                lambda: self._oai.audio.transcriptions.create(
+                    model="gpt-4o-transcribe",
+                    file=("audio.wav", wav_data, "audio/wav"),
+                ),
+            )
             return result.text
         except Exception as e:
             log.error(f"Transcription error: {e}")
@@ -367,9 +397,15 @@ class ClaudeVoiceBridge:
 
         # Start Claude CLI with streaming JSON output
         claude_proc = await asyncio.create_subprocess_exec(
-            "claude", "-p", prompt,
-            "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            "claude",
+            "-p",
+            prompt,
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
 
         full_response = ""
@@ -406,7 +442,7 @@ class ClaudeVoiceBridge:
                                 sentence_buffer += text
 
                                 # Check for sentence boundaries
-                                sentences = re.split(r'(?<=[.!?،؟])\s+', sentence_buffer)
+                                sentences = re.split(r"(?<=[.!?،؟])\s+", sentence_buffer)
                                 if len(sentences) > 1:
                                     # All but last are complete sentences
                                     for sent in sentences[:-1]:
@@ -452,8 +488,8 @@ class ClaudeVoiceBridge:
 
         # Transcript accuracy: if interrupted, record only what was actually spoken
         if self._interrupted and self._sentences_spoken > 0:
-            sentences = re.split(r'(?<=[.!?،؟])\s+', clean_response)
-            actually_spoken = " ".join(sentences[:self._sentences_spoken])
+            sentences = re.split(r"(?<=[.!?،؟])\s+", clean_response)
+            actually_spoken = " ".join(sentences[: self._sentences_spoken])
             if actually_spoken:
                 log.info(f"AI (interrupted after {self._sentences_spoken} sentences): {actually_spoken}")
                 self._log_transcript("assistant", f"{actually_spoken} [interrupted]")
@@ -505,7 +541,10 @@ class ClaudeVoiceBridge:
         def _generate():
             chunks = []
             with self._oai.audio.speech.with_streaming_response.create(
-                model=TTS_MODEL, voice=self.tts_voice, input=text, response_format="pcm",
+                model=TTS_MODEL,
+                voice=self.tts_voice,
+                input=text,
+                response_format="pcm",
             ) as response:
                 for chunk in response.iter_bytes(4096):
                     chunks.append(chunk)
@@ -608,14 +647,15 @@ async def run_outgoing(args):
     system_prompt = build_system_prompt(args.instructions or "")
 
     print(f"\nCalling {args.number}...")
-    call = await asyncio.get_event_loop().run_in_executor(
-        None, lambda: rc.call(to=args.number, timeout=args.timeout)
-    )
+    call = await asyncio.get_event_loop().run_in_executor(None, lambda: rc.call(to=args.number, timeout=args.timeout))
     print(f"Call connected: {call}")
 
     bridge = ClaudeVoiceBridge(
-        sco_sink=call.sco_nodes.sink, sco_source=call.sco_nodes.source,
-        system_prompt=system_prompt, openai_api_key=api_key, tts_voice=args.voice,
+        sco_sink=call.sco_nodes.sink,
+        sco_source=call.sco_nodes.source,
+        system_prompt=system_prompt,
+        openai_api_key=api_key,
+        tts_voice=args.voice,
     )
 
     stop_event = asyncio.Event()
@@ -630,7 +670,8 @@ async def run_outgoing(args):
         run_task = asyncio.create_task(bridge.run())
         await asyncio.wait(
             [run_task, asyncio.create_task(stop_event.wait())],
-            timeout=args.max_duration, return_when=asyncio.FIRST_COMPLETED,
+            timeout=args.max_duration,
+            return_when=asyncio.FIRST_COMPLETED,
         )
     finally:
         if bridge._conversation_done:
@@ -653,7 +694,7 @@ async def run_listen(args):
 
     loop = asyncio.get_event_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, lambda: setattr(stop, '__bool__', lambda: True) or None)
+        loop.add_signal_handler(sig, lambda: setattr(stop, "__bool__", lambda: True) or None)
 
     system_prompt = build_system_prompt(args.instructions or "")
 
@@ -672,8 +713,11 @@ async def run_listen(args):
                 continue
 
             bridge = ClaudeVoiceBridge(
-                sco_sink=sink, sco_source=source,
-                system_prompt=system_prompt, openai_api_key=api_key, tts_voice=args.voice,
+                sco_sink=sink,
+                sco_source=source,
+                system_prompt=system_prompt,
+                openai_api_key=api_key,
+                tts_voice=args.voice,
             )
             stop_event = asyncio.Event()
             bridge.on_conversation_done = lambda: stop_event.set()
@@ -683,7 +727,8 @@ async def run_listen(args):
                 run_task = asyncio.create_task(bridge.run())
                 await asyncio.wait(
                     [run_task, asyncio.create_task(stop_event.wait())],
-                    timeout=args.max_duration, return_when=asyncio.FIRST_COMPLETED,
+                    timeout=args.max_duration,
+                    return_when=asyncio.FIRST_COMPLETED,
                 )
             finally:
                 if bridge._conversation_done:

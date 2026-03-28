@@ -69,8 +69,7 @@ You are a voice AI assistant on a real phone call. Follow these rules:
 """
 
 DEFAULT_TASK_INSTRUCTIONS = (
-    "No specific task. You are a friendly general-purpose assistant. "
-    "Help the caller with whatever they need."
+    "No specific task. You are a friendly general-purpose assistant. Help the caller with whatever they need."
 )
 
 
@@ -493,7 +492,9 @@ class RealtimeBridge:
                 full_prompt = self._build_claude_prompt(prompt)
                 log.info(f"Spawning claude task: {prompt[:80]}...")
                 proc = await asyncio.create_subprocess_exec(
-                    "claude", "-p", full_prompt,
+                    "claude",
+                    "-p",
+                    full_prompt,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
                 )
@@ -510,6 +511,7 @@ class RealtimeBridge:
                 # Run in executor since _adb is blocking
                 loop = asyncio.get_event_loop()
                 from robocall import Call
+
                 await loop.run_in_executor(None, lambda: Call.send_dtmf(digits))
                 await self._send_function_result(call_id, {"status": "sent", "digits": digits})
             else:

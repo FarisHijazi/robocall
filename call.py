@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Make a phone call via ADB, play audio into it, and record the call."""
 
-import subprocess
-import time
-import sys
-import re
 import signal
-import os
+import subprocess
+import sys
+import time
 
 PHONE_IP = "192.168.0.29"
 PHONE_MAC = "64:A2:F9:B8:21:94"
@@ -31,7 +29,7 @@ def check_adb_connected():
     if PHONE_IP in devices and "device" in devices:
         print(f"  ADB connected to {PHONE_IP}")
         return True
-    print(f"  ADB not connected. Trying to connect...")
+    print("  ADB not connected. Trying to connect...")
     # Try common ports
     for port in range(37000, 38000, 100):
         result = adb("connect", f"{PHONE_IP}:{port}")
@@ -44,10 +42,7 @@ def check_adb_connected():
 
 def check_bluetooth_connected():
     """Check if phone is connected via Bluetooth."""
-    result = subprocess.run(
-        ["bluetoothctl", "info", PHONE_MAC],
-        capture_output=True, text=True
-    )
+    result = subprocess.run(["bluetoothctl", "info", PHONE_MAC], capture_output=True, text=True)
     if "Connected: yes" in result.stdout:
         print("  Bluetooth connected")
         return True
@@ -65,15 +60,9 @@ def wait_for_hfp_audio(timeout=15):
     """Wait for HFP audio sink/source to appear in PipeWire."""
     print(f"  Waiting for HFP audio (up to {timeout}s)...")
     for i in range(timeout):
-        result = subprocess.run(
-            ["pactl", "list", "short", "sinks"],
-            capture_output=True, text=True
-        )
+        result = subprocess.run(["pactl", "list", "short", "sinks"], capture_output=True, text=True)
         sinks = result.stdout
-        result2 = subprocess.run(
-            ["pactl", "list", "short", "sources"],
-            capture_output=True, text=True
-        )
+        result2 = subprocess.run(["pactl", "list", "short", "sources"], capture_output=True, text=True)
         sources = result2.stdout
 
         hfp_sink = None
@@ -92,7 +81,7 @@ def wait_for_hfp_audio(timeout=15):
             return hfp_sink, hfp_source
 
         time.sleep(1)
-        print(f"  ... ({i+1}/{timeout})")
+        print(f"  ... ({i + 1}/{timeout})")
 
     # Fallback: check for any bluez sink/source
     print("  No 'headset' nodes found, checking for any bluez nodes...")
@@ -147,11 +136,9 @@ def run_call(number, audio_file, recording_file):
     time.sleep(1)
 
     # Start recording (background)
-    print(f"[5/6] Starting recording + playback...")
+    print("[5/6] Starting recording + playback...")
     record_proc = subprocess.Popen(
-        ["parecord", "--device", hfp_source,
-         "--file-format=wav", "--rate=8000", "--channels=1",
-         recording_file],
+        ["parecord", "--device", hfp_source, "--file-format=wav", "--rate=8000", "--channels=1", recording_file],
     )
 
     # Play audio into the call

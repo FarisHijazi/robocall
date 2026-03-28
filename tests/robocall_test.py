@@ -13,6 +13,7 @@ import pytest
 
 # Add parent to path
 import sys
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from robocall import (
@@ -33,6 +34,7 @@ from robocall import (
 
 # === Fixtures ===
 
+
 @pytest.fixture
 def tmp_wav(tmp_path):
     """Create a test WAV file (mono 16kHz)."""
@@ -43,6 +45,7 @@ def tmp_wav(tmp_path):
     w.setframerate(16000)
     # 1 second of 440Hz sine wave
     import math
+
     samples = [int(16000 * math.sin(2 * math.pi * 440 * t / 16000)) for t in range(16000)]
     w.writeframes(struct.pack(f"<{len(samples)}h", *samples))
     w.close()
@@ -78,6 +81,7 @@ def robocall_client():
 
 # === Recording tests ===
 
+
 def test_recording_analyze(tmp_wav):
     rec = Recording(path=tmp_wav)
     rec.analyze()
@@ -105,6 +109,7 @@ def test_recording_silence(tmp_path):
 
 
 # === Call tests ===
+
 
 def test_call_init():
     call = Call(number="+1234567890", phone_mac="AA:BB:CC:DD:EE:FF", call_id="TC@1")
@@ -153,24 +158,30 @@ def test_call_record_wrong_status():
 
 @patch("robocall._run")
 def test_call_find_sco_nodes(mock_run):
-    pw_dump = json.dumps([
-        {
-            "id": 97,
-            "type": "PipeWire:Interface:Node",
-            "info": {"props": {
-                "factory.name": "api.bluez5.sco.sink",
-                "node.name": "bluez_output.AA_BB_CC_DD_EE_FF.1",
-            }},
-        },
-        {
-            "id": 98,
-            "type": "PipeWire:Interface:Node",
-            "info": {"props": {
-                "factory.name": "api.bluez5.sco.source",
-                "node.name": "bluez_input.AA_BB_CC_DD_EE_FF.0",
-            }},
-        },
-    ])
+    pw_dump = json.dumps(
+        [
+            {
+                "id": 97,
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "props": {
+                        "factory.name": "api.bluez5.sco.sink",
+                        "node.name": "bluez_output.AA_BB_CC_DD_EE_FF.1",
+                    }
+                },
+            },
+            {
+                "id": 98,
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "props": {
+                        "factory.name": "api.bluez5.sco.source",
+                        "node.name": "bluez_input.AA_BB_CC_DD_EE_FF.0",
+                    }
+                },
+            },
+        ]
+    )
     mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout=pw_dump, stderr="")
 
     call = Call(number="+1", phone_mac="AA:BB:CC:DD:EE:FF", call_id="TC@1")
@@ -203,6 +214,7 @@ def test_call_hangup():
 
 
 # === Call.wait_for_connection tests ===
+
 
 @patch("robocall._adb")
 def test_wait_for_connection_success(mock_adb):
@@ -245,6 +257,7 @@ def test_wait_for_connection_timeout(mock_adb):
 
 # === Robocall client tests ===
 
+
 @patch("robocall._adb")
 def test_check_adb(mock_adb):
     mock_adb.return_value = "List of devices attached\n192.168.0.29:39897\tdevice"
@@ -261,9 +274,7 @@ def test_check_adb_disconnected(mock_adb):
 
 @patch("robocall._run")
 def test_check_bluetooth(mock_run):
-    mock_run.return_value = subprocess.CompletedProcess(
-        args=[], returncode=0, stdout="Connected: yes\n", stderr=""
-    )
+    mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="Connected: yes\n", stderr="")
     rc = Robocall()
     assert rc.check_bluetooth() is True
 
@@ -295,6 +306,7 @@ def test_get_latest_tc_id(mock_adb):
 
 # === CallStatus tests ===
 
+
 def test_call_status_values():
     assert CallStatus.QUEUED.value == "queued"
     assert CallStatus.IN_PROGRESS.value == "in-progress"
@@ -304,19 +316,16 @@ def test_call_status_values():
 
 # === _adb helper tests ===
 
+
 @patch("robocall._run")
 def test_adb_success(mock_run):
-    mock_run.return_value = subprocess.CompletedProcess(
-        args=[], returncode=0, stdout="OK\n", stderr=""
-    )
+    mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="OK\n", stderr="")
     result = _adb("devices")
     assert result == "OK"
 
 
 @patch("robocall._run")
 def test_adb_failure(mock_run):
-    mock_run.return_value = subprocess.CompletedProcess(
-        args=[], returncode=1, stdout="", stderr="error: no devices"
-    )
+    mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="error: no devices")
     with pytest.raises(ADBError):
         _adb("devices")

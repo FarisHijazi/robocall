@@ -23,6 +23,7 @@ from robocall_twilio import (
 
 # === VoiceResponse (TwiML builder) tests ===
 
+
 def test_voice_response_say():
     vr = VoiceResponse()
     vr.say("Hello world")
@@ -96,6 +97,7 @@ def test_voice_response_no_loop_attr_when_1():
 
 # === CallInstance tests ===
 
+
 def test_call_instance_from_raw():
     raw = Call(number="+1234567890", phone_mac="AA:BB:CC:DD:EE:FF", call_id="TC@1")
     raw.status = CallStatus.IN_PROGRESS
@@ -126,6 +128,7 @@ def test_call_instance_repr():
 
 
 # === CallsResource tests ===
+
 
 def test_calls_resource_call_returns_context():
     rc = MagicMock()
@@ -173,6 +176,7 @@ def test_calls_resource_list_filter_status():
 
 # === CallContext tests ===
 
+
 def test_call_context_fetch():
     rc = MagicMock()
     calls = CallsResource(rc)
@@ -210,6 +214,7 @@ def test_call_context_update_completed():
 
 
 # === TwiML parsing tests ===
+
 
 def test_parse_twiml_say():
     rc = MagicMock()
@@ -257,6 +262,7 @@ def test_parse_twiml_invalid():
 
 # === Client tests ===
 
+
 def test_client_init():
     client = Client()
     assert client.account_sid == "LOCAL"
@@ -275,6 +281,7 @@ def test_client_repr():
 
 
 # === Integration-style test (all mocked) ===
+
 
 @patch("robocall._adb")
 @patch("robocall._run")
@@ -311,28 +318,32 @@ def test_full_flow_mocked(mock_run, mock_adb, tmp_path):
     mock_adb.side_effect = adb_side_effect
 
     # Mock pw-dump for SCO nodes
-    pw_dump_data = json.dumps([
-        {
-            "id": 97,
-            "type": "PipeWire:Interface:Node",
-            "info": {"props": {
-                "factory.name": "api.bluez5.sco.sink",
-                "node.name": "bluez_output.64_A2_F9_B8_21_94.1",
-            }},
-        },
-        {
-            "id": 98,
-            "type": "PipeWire:Interface:Node",
-            "info": {"props": {
-                "factory.name": "api.bluez5.sco.source",
-                "node.name": "bluez_input.64_A2_F9_B8_21_94.0",
-            }},
-        },
-    ])
-
-    mock_run.return_value = subprocess.CompletedProcess(
-        args=[], returncode=0, stdout=pw_dump_data, stderr=""
+    pw_dump_data = json.dumps(
+        [
+            {
+                "id": 97,
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "props": {
+                        "factory.name": "api.bluez5.sco.sink",
+                        "node.name": "bluez_output.64_A2_F9_B8_21_94.1",
+                    }
+                },
+            },
+            {
+                "id": 98,
+                "type": "PipeWire:Interface:Node",
+                "info": {
+                    "props": {
+                        "factory.name": "api.bluez5.sco.source",
+                        "node.name": "bluez_input.64_A2_F9_B8_21_94.0",
+                    }
+                },
+            },
+        ]
     )
+
+    mock_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout=pw_dump_data, stderr="")
 
     client = Client()
 

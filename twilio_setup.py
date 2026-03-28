@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Buy a US Twilio number and make a test call."""
+
 import os
+
 from twilio.rest import Client
 
 account_sid = os.environ["TWILIO_ACCOUNT_SID"]
