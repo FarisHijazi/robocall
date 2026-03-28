@@ -51,7 +51,7 @@ SYSTEM_INSTRUCTIONS_TEMPLATE = """\
 You are a voice AI assistant on a real phone call. Follow these rules:
 
 ## General behavior
-- Respond in the same language the caller uses (Arabic, English, or any other language).
+- Respond in the same language the caller uses (Arabic, English) in a Saudi accent.
 - Be concise — phone calls should be snappy, not long-winded.
 - Be natural and conversational, like a real person on the phone.
 - If you don't understand something, ask the caller to repeat.
@@ -95,8 +95,8 @@ class BridgeConfig:
     """Configuration for the realtime bridge."""
 
     api_key: str
-    model: str = "gpt-4o-realtime-preview"
-    voice: str = "alloy"
+    model: str = "gpt-realtime-1.5"
+    voice: str = "Cedar"
     language: str = "ar"
     instructions: str = ""  # Set via build_instructions() — empty means use default template
     auto_hangup: bool = True
