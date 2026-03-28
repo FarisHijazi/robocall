@@ -110,7 +110,7 @@ def test_resample_empty_data():
 def test_bridge_config_defaults():
     config = BridgeConfig(api_key="sk-test")
     assert config.model == "gpt-realtime-1.5"
-    assert config.voice == "Cedar"
+    assert config.voice == "cedar"
     assert config.language == "ar"
     assert config.temperature == 0.8
     assert config.silence_duration_ms == 300
@@ -186,7 +186,7 @@ async def test_session_update_format(bridge):
     assert session["modalities"] == ["text", "audio"]
     assert session["input_audio_format"] == "pcm16"
     assert session["output_audio_format"] == "pcm16"
-    assert session["voice"] == "Cedar"
+    assert session["voice"] == "cedar"
     assert session["input_audio_transcription"]["model"] == "gpt-4o-transcribe"
     assert "input_audio_noise_reduction" in sent["session"]
     assert session["turn_detection"]["type"] == "server_vad"

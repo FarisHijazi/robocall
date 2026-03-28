@@ -152,7 +152,7 @@ async def run_ai_call(args):
     config = BridgeConfig(**config_kwargs)
 
     # Pre-connect to OpenAI while we wait for the call to connect
-    bridge = RealtimeBridge(sco_sink="", sco_source="", config=config)
+    bridge = RealtimeBridge(sco_sink="", sco_source="", config=config, direction="outgoing")
     preconnect_task = asyncio.create_task(bridge.preconnect())
 
     # Make the call in a thread so preconnect runs concurrently
@@ -209,7 +209,7 @@ async def run_listen_mode(args):
             if args.instructions:
                 config_kwargs["instructions"] = args.instructions
             config = BridgeConfig(**config_kwargs)
-            bridge = RealtimeBridge(sco_sink="", sco_source="", config=config)
+            bridge = RealtimeBridge(sco_sink="", sco_source="", config=config, direction="incoming")
             preconnect_task = asyncio.create_task(bridge.preconnect())
 
             # Answer the call

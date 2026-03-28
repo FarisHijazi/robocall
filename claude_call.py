@@ -172,11 +172,13 @@ class ClaudeVoiceBridge:
         system_prompt: str,
         openai_api_key: str,
         tts_voice: str = TTS_VOICE,
+        direction: str = "incoming",
     ):
         self.sco_sink = sco_sink
         self.sco_source = sco_source
         self.system_prompt = system_prompt
         self.tts_voice = tts_voice
+        self.direction = direction
 
         self._oai = openai.OpenAI(api_key=openai_api_key)
         self._vad = SileroVoiceActivityDetector()
@@ -187,22 +189,32 @@ class ClaudeVoiceBridge:
         self._speaking = False
         self._interrupted = False
         self._last_activity = time.time()
-        self._sentences_spoken = 0  # Track how many sentences actually played (for transcript accuracy)
+        self._sentences_spoken = 0
 
         self.conversation: list[dict] = []
         self.on_conversation_done: Optional[callable] = None
         self._conversation_done = False
+
+        # Per-call logging
+        self._call_dir: Optional[str] = None
         self._transcript_file = None
+        self._caller_audio: bytearray = bytearray()
+        self._ai_audio: bytearray = bytearray()
         self._filler_audio: Optional[bytes] = None
 
-    def _log_transcript(self, role: str, text: str):
-        if not self._transcript_file:
-            os.makedirs(LOGS_DIR, exist_ok=True)
+    def _ensure_call_dir(self):
+        if not self._call_dir:
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            path = os.path.join(LOGS_DIR, f"claude_{ts}.log")
+            self._call_dir = os.path.join(LOGS_DIR, f"{ts}_{self.direction}_claude")
+            os.makedirs(self._call_dir, exist_ok=True)
+            log.info(f"Call log dir: {self._call_dir}")
+
+    def _log_transcript(self, role: str, text: str):
+        self._ensure_call_dir()
+        if not self._transcript_file:
+            path = os.path.join(self._call_dir, "transcript.log")
             self._transcript_file = open(path, "a", encoding="utf-8")  # noqa: SIM115
-            self._transcript_file.write(f"# Claude voice call started {datetime.now().isoformat()}\n\n")
-            log.info(f"Transcript log: {path}")
+            self._transcript_file.write(f"# Claude voice call ({self.direction}) {datetime.now().isoformat()}\n\n")
         ts = datetime.now().strftime("%H:%M:%S")
         prefix = "USER" if role == "user" else "AI"
         self._transcript_file.write(f"[{ts}] [{prefix}] {text}\n")
@@ -261,11 +273,31 @@ class ClaudeVoiceBridge:
 
         self._record_proc = None
         self._play_proc = None
+        self._save_call_logs()
+        log.info("Claude voice bridge stopped")
+
+    def _save_call_logs(self):
+        self._ensure_call_dir()
+        if self._caller_audio:
+            path = os.path.join(self._call_dir, "caller.wav")
+            self._write_wav(path, bytes(self._caller_audio))
+            log.info(f"Caller audio saved: {path} ({len(self._caller_audio) / (SCO_RATE * SAMPLE_WIDTH):.1f}s)")
+        if self._ai_audio:
+            path = os.path.join(self._call_dir, "ai.wav")
+            self._write_wav(path, bytes(self._ai_audio))
+            log.info(f"AI audio saved: {path} ({len(self._ai_audio) / (SCO_RATE * SAMPLE_WIDTH):.1f}s)")
         if self._transcript_file:
             self._transcript_file.write(f"\n# Call ended {datetime.now().isoformat()}\n")
             self._transcript_file.close()
             self._transcript_file = None
-        log.info("Claude voice bridge stopped")
+
+    @staticmethod
+    def _write_wav(path: str, pcm_data: bytes):
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(CHANNELS)
+            wf.setsampwidth(SAMPLE_WIDTH)
+            wf.setframerate(SCO_RATE)
+            wf.writeframes(pcm_data)
 
     async def run(self):
         """Main loop: listen → transcribe → stream response → speak."""
@@ -356,6 +388,9 @@ class ClaudeVoiceBridge:
             chunk = await self._record_proc.stdout.read(VAD_CHUNK_BYTES)
             if not chunk:
                 return None
+
+            # Always record caller audio
+            self._caller_audio.extend(chunk)
 
             is_speech = self._vad(chunk) >= SPEECH_THRESHOLD
 
@@ -532,6 +567,7 @@ class ClaudeVoiceBridge:
             return
         pcm = await self._tts_to_pcm(text)
         if pcm and self._play_proc and self._play_proc.stdin and not self._interrupted:
+            self._ai_audio.extend(pcm)
             self._play_proc.stdin.write(pcm)
             await self._play_proc.stdin.drain()
 
@@ -656,6 +692,7 @@ async def run_outgoing(args):
         system_prompt=system_prompt,
         openai_api_key=api_key,
         tts_voice=args.voice,
+        direction="outgoing",
     )
 
     stop_event = asyncio.Event()
@@ -718,6 +755,7 @@ async def run_listen(args):
                 system_prompt=system_prompt,
                 openai_api_key=api_key,
                 tts_voice=args.voice,
+                direction="incoming",
             )
             stop_event = asyncio.Event()
             bridge.on_conversation_done = lambda: stop_event.set()

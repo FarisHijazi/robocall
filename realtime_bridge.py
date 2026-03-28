@@ -11,6 +11,7 @@ import base64
 import json
 import logging
 import os
+import wave
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -95,7 +96,7 @@ class BridgeConfig:
 
     api_key: str
     model: str = "gpt-realtime-1.5"
-    voice: str = "Cedar"
+    voice: str = "cedar"
     language: str = "ar"
     instructions: str = ""  # Set via build_instructions() — empty means use default template
     auto_hangup: bool = True
@@ -115,10 +116,11 @@ class TranscriptEntry:
 class RealtimeBridge:
     """Bridges PipeWire SCO audio with OpenAI Realtime API for live AI voice calls."""
 
-    def __init__(self, sco_sink: str, sco_source: str, config: BridgeConfig):
+    def __init__(self, sco_sink: str, sco_source: str, config: BridgeConfig, direction: str = "incoming"):
         self.sco_sink = sco_sink  # PC → phone (what callee hears)
         self.sco_source = sco_source  # phone → PC (what callee says)
         self.config = config
+        self.direction = direction  # "incoming" or "outgoing"
 
         self._ws: Optional[websockets.WebSocketClientProtocol] = None
         self._record_proc: Optional[asyncio.subprocess.Process] = None
@@ -131,19 +133,30 @@ class RealtimeBridge:
 
         self.transcript: list[TranscriptEntry] = []
         self.on_transcript: Optional[callable] = None  # callback(role, text)
-        self.on_conversation_done: Optional[callable] = None  # callback() — called when AI detects end of conversation
+        self.on_conversation_done: Optional[callable] = None
         self._conversation_done = False
+
+        # Per-call logging directory
+        self._call_dir: Optional[str] = None
         self._transcript_file = None
+        self._caller_audio: bytearray = bytearray()  # Raw PCM 16kHz from caller
+        self._ai_audio: bytearray = bytearray()  # Raw PCM 16kHz from AI
+
+    def _ensure_call_dir(self):
+        """Create the per-call log directory."""
+        if not self._call_dir:
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            self._call_dir = os.path.join(LOGS_DIR, f"{ts}_{self.direction}")
+            os.makedirs(self._call_dir, exist_ok=True)
+            log.info(f"Call log dir: {self._call_dir}")
 
     def _log_transcript(self, role: str, text: str):
         """Write a transcript entry to the log file."""
+        self._ensure_call_dir()
         if not self._transcript_file:
-            os.makedirs(LOGS_DIR, exist_ok=True)
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-            path = os.path.join(LOGS_DIR, f"realtime_{ts}.log")
+            path = os.path.join(self._call_dir, "transcript.log")
             self._transcript_file = open(path, "a", encoding="utf-8")  # noqa: SIM115
-            self._transcript_file.write(f"# Realtime API call started {datetime.now().isoformat()}\n\n")
-            log.info(f"Transcript log: {path}")
+            self._transcript_file.write(f"# Realtime API call ({self.direction}) {datetime.now().isoformat()}\n\n")
         ts = datetime.now().strftime("%H:%M:%S")
         prefix = "USER" if role == "user" else "AI"
         self._transcript_file.write(f"[{ts}] [{prefix}] {text}\n")
@@ -256,13 +269,41 @@ class RealtimeBridge:
         self._record_proc = None
         self._play_proc = None
 
-        # Close transcript log
+        # Save audio recordings and close transcript
+        self._save_call_logs()
+
+        log.info("Realtime bridge stopped")
+
+    def _save_call_logs(self):
+        """Save audio recordings and close transcript file."""
+        self._ensure_call_dir()
+
+        # Save caller audio
+        if self._caller_audio:
+            path = os.path.join(self._call_dir, "caller.wav")
+            self._write_wav(path, bytes(self._caller_audio), SCO_RATE)
+            log.info(f"Caller audio saved: {path} ({len(self._caller_audio) / (SCO_RATE * SAMPLE_WIDTH):.1f}s)")
+
+        # Save AI audio
+        if self._ai_audio:
+            path = os.path.join(self._call_dir, "ai.wav")
+            self._write_wav(path, bytes(self._ai_audio), SCO_RATE)
+            log.info(f"AI audio saved: {path} ({len(self._ai_audio) / (SCO_RATE * SAMPLE_WIDTH):.1f}s)")
+
+        # Close transcript
         if self._transcript_file:
             self._transcript_file.write(f"\n# Call ended {datetime.now().isoformat()}\n")
             self._transcript_file.close()
             self._transcript_file = None
 
-        log.info("Realtime bridge stopped")
+    @staticmethod
+    def _write_wav(path: str, pcm_data: bytes, rate: int):
+        """Write raw PCM data as a WAV file."""
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(CHANNELS)
+            wf.setsampwidth(SAMPLE_WIDTH)
+            wf.setframerate(rate)
+            wf.writeframes(pcm_data)
 
     async def run_until_done(self):
         """Run the bridge until it's stopped or an error occurs."""
@@ -362,6 +403,9 @@ class RealtimeBridge:
                     log.warning("pw-record EOF")
                     break
 
+                # Save raw caller audio for recording
+                self._caller_audio.extend(data)
+
                 # Resample 16kHz → 24kHz
                 resampled, self._upsample_state = resample_16k_to_24k(data, self._upsample_state)
 
@@ -381,6 +425,8 @@ class RealtimeBridge:
         try:
             while self._running:
                 chunk = await self._playback_queue.get()
+                # Save AI audio for recording
+                self._ai_audio.extend(chunk)
                 if self._play_proc and self._play_proc.stdin:
                     self._play_proc.stdin.write(chunk)
                     await self._play_proc.stdin.drain()
