@@ -12,7 +12,8 @@ Automated phone calling system using a real Android phone (OnePlus 6T) connected
 - BlueZ configured with `--noplugin=hfp-hf,hfp-ag`
 - WirePlumber configured with logind/seat-monitoring disabled
 - Other users' WirePlumber instances killed
-- SIM 2 disabled — calls go directly through SIM 1 (mobily1), no SIM picker
+- Dual SIM: SIM 1 is stc ksa (+966505501494, outgoing calls only, no incoming), SIM 2 is disabled/OUT_OF_SERVICE
+- No SIM picker needed — calls go through SIM 1 automatically
 
 ### Start
 ```bash
@@ -56,7 +57,8 @@ adb shell "input keyevent KEYCODE_ENDCALL"
 - **AI Voice**: OpenAI Realtime API (WebSocket, PCM16 24kHz, Arabic)
 
 ## Important notes
-- SIM signal (mobily1) is flaky — scripts must retry with 30s waits
+- SIM 1 (stc ksa, +966505501494) can only make outgoing calls, not receive them
+- Cellular signal can be flaky — scripts must retry with 30s waits
 - NEVER toggle airplane mode — kills wireless ADB connection
 - Call state tracked via `dumpsys telecom` TC@ID entries
 - All call transcripts are logged to `logs/` (realtime_*.log, claude_*.log)
@@ -160,7 +162,7 @@ Tools: check_status, make_call, hangup, send_dtmf, play_audio, record_call,
                  ┌────────┴────────┐
                  │  OnePlus 6T     │
                  │  Android 11     │
-                 │  SIM: mobily1   │
+                 │  SIM1: stc ksa  │
                  │  IP: 192.168.0.29│
                  └────────┬────────┘
                           │ Cellular
@@ -214,7 +216,8 @@ Phone caller's voice
 
 #### Known issues
 - **Wireless ADB disconnects** when phone sleeps or changes WiFi. Need to re-run `adb connect <ip>:<port>`. Port changes each time wireless debugging is toggled.
-- **Cellular signal (mobily1)** is very flaky — calls fail with `OUT_OF_SERVICE` frequently. The SDK retries up to 5 times with 30s delays.
+- **Cellular signal (stc ksa)** can be flaky — calls may fail with `OUT_OF_SERVICE`. The SDK retries up to 5 times with 30s delays.
+- **SIM 1 is outgoing-only** — cannot receive calls. The `--listen` mode won't work with this SIM.
 - **Bluetooth audio quality** — mSBC at 16kHz is telephony-grade. Whisper transcription accuracy suffers compared to desktop microphone quality. Far-field noise reduction helps.
 - **`audioop` deprecated** in Python 3.13 — used for 16kHz↔24kHz resampling. Will need a pure-Python fallback or numpy.
 
