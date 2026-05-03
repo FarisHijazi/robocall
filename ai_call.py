@@ -371,7 +371,7 @@ def main():
         default=None,
         help="System instructions for the AI",
     )
-    parser.add_argument("--voice", default="Cedar", help="Voice: alloy, ash, ballad, coral, echo, sage, shimmer, verse")
+    parser.add_argument("--voice", default="cedar", help="Voice: alloy, ash, ballad, coral, echo, sage, shimmer, verse")
     parser.add_argument("--language", default="ar", help="Language code (default: ar)")
     parser.add_argument("--model", default="gpt-realtime-1.5", help="OpenAI model")
     parser.add_argument("--timeout", type=int, default=90, help="Call answer timeout (seconds)")

@@ -160,6 +160,36 @@ class Call:
         except ADBError:
             pass
 
+    @staticmethod
+    def _dismiss_sim_picker(preferred_sim: str = "stc"):
+        """Dismiss the 'Choose SIM for this call' dialog if present.
+
+        On dual-SIM phones, Android may show a SIM picker dialog that blocks
+        the call. This detects it via uiautomator and taps the preferred SIM.
+        """
+        try:
+            _adb("shell", "uiautomator dump /sdcard/ui_check.xml", timeout=5)
+            xml = _adb("shell", "cat /sdcard/ui_check.xml", timeout=3)
+            if "Choose SIM" not in xml:
+                return False
+            # Find the preferred SIM button coordinates
+            match = re.search(
+                rf'text="{re.escape(preferred_sim)}"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',
+                xml,
+            )
+            if match:
+                x = (int(match.group(1)) + int(match.group(3))) // 2
+                y = (int(match.group(2)) + int(match.group(4))) // 2
+                _adb("shell", f"input tap {x} {y}")
+                log.info(f"SIM picker dismissed — selected {preferred_sim}")
+                return True
+            else:
+                log.warning(f"SIM picker found but '{preferred_sim}' not in options")
+                return False
+        except (ADBError, Exception) as e:
+            log.debug(f"SIM picker check: {e}")
+            return False
+
     def _find_sco_nodes(self, timeout: int = 15) -> SCONodes:
         """Find PipeWire SCO nodes for this Bluetooth device."""
         mac_underscored = self.phone_mac.replace(":", "_")
@@ -240,6 +270,10 @@ class Call:
             time.sleep(1)
 
         self.status = CallStatus.NO_ANSWER
+        try:
+            _adb("shell", "input keyevent KEYCODE_ENDCALL")
+        except ADBError:
+            pass
         self._dismiss_phone_ui()
         raise CallFailedError("Call was not answered within timeout")
 
@@ -590,6 +624,10 @@ class Robocall:
         # Dial
         log.info(f"Dialing {to}...")
         _adb("shell", f"am start -a android.intent.action.CALL -d tel:{to}")
+
+        # Handle dual-SIM picker dialog (appears when no default SIM is set)
+        time.sleep(2)
+        Call._dismiss_sim_picker(preferred_sim="stc")
 
         call = Call(number=to, phone_mac=self.phone_mac, call_id=f"TC@{next_id}")
         call.status = CallStatus.DIALING

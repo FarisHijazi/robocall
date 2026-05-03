@@ -228,6 +228,7 @@ class ClaudeVoiceBridge:
 
         self._record_proc = await asyncio.create_subprocess_exec(
             "pw-record",
+            "--raw",
             f"--target={self.sco_source}",
             f"--rate={SCO_RATE}",
             f"--channels={CHANNELS}",
@@ -238,6 +239,7 @@ class ClaudeVoiceBridge:
         )
         self._play_proc = await asyncio.create_subprocess_exec(
             "pw-play",
+            "--raw",
             f"--target={self.sco_sink}",
             f"--rate={SCO_RATE}",
             f"--channels={CHANNELS}",

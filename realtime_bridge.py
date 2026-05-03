@@ -142,6 +142,22 @@ class RealtimeBridge:
         self._caller_audio: bytearray = bytearray()  # Raw PCM 16kHz from caller
         self._ai_audio: bytearray = bytearray()  # Raw PCM 16kHz from AI
 
+    async def _play_greeting(self):
+        """Play a pre-recorded greeting so the caller knows someone picked up."""
+        greeting_path = os.path.join(os.path.dirname(__file__), "greeting_salam.pcm")
+        if not os.path.exists(greeting_path):
+            greeting_path = os.path.join(os.path.dirname(__file__), "greeting_hello.pcm")
+        if not os.path.exists(greeting_path):
+            return
+        try:
+            pcm_data = open(greeting_path, "rb").read()
+            if self._play_proc and self._play_proc.stdin:
+                self._play_proc.stdin.write(pcm_data)
+                await self._play_proc.stdin.drain()
+                log.info("Greeting played")
+        except Exception as e:
+            log.warning(f"Failed to play greeting: {e}")
+
     def _ensure_call_dir(self):
         """Create the per-call log directory."""
         if not self._call_dir:
@@ -193,9 +209,11 @@ class RealtimeBridge:
             await self.preconnect()
 
         log.info("Starting audio bridge...")
+        await asyncio.sleep(0.1)  # Brief wait for SCO nodes to be fully registered in PipeWire
 
         self._record_proc = await asyncio.create_subprocess_exec(
             "pw-record",
+            "--raw",
             f"--target={self.sco_source}",
             f"--rate={SCO_RATE}",
             f"--channels={CHANNELS}",
@@ -208,6 +226,7 @@ class RealtimeBridge:
 
         self._play_proc = await asyncio.create_subprocess_exec(
             "pw-play",
+            "--raw",
             f"--target={self.sco_sink}",
             f"--rate={SCO_RATE}",
             f"--channels={CHANNELS}",
@@ -226,6 +245,9 @@ class RealtimeBridge:
             asyncio.create_task(self._playback_loop(), name="playback"),
             asyncio.create_task(self._event_loop(), name="events"),
         ]
+
+        # Play greeting immediately so caller knows someone picked up
+        await self._play_greeting()
 
         log.info("Realtime bridge running")
 

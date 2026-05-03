@@ -2,35 +2,30 @@
 
 import json
 import os
-import signal
-import subprocess
-import tempfile
-import wave
 import struct
-from unittest.mock import MagicMock, patch, PropertyMock
-
-import pytest
+import subprocess
 
 # Add parent to path
 import sys
+import wave
+from unittest.mock import patch
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from robocall import (
-    Robocall,
-    Call,
-    CallStatus,
-    Recording,
-    SCONodes,
-    RobocallError,
-    NoSignalError,
-    CallFailedError,
     ADBError,
     AudioError,
+    Call,
+    CallFailedError,
+    CallStatus,
+    NoSignalError,
+    Recording,
+    Robocall,
+    RobocallError,
     _adb,
-    _run,
 )
-
 
 # === Fixtures ===
 
