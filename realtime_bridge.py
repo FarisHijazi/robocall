@@ -11,6 +11,7 @@ import base64
 import json
 import logging
 import os
+import time
 import wave
 from dataclasses import dataclass
 from datetime import datetime
@@ -141,6 +142,7 @@ class RealtimeBridge:
         self._transcript_file = None
         self._caller_audio: bytearray = bytearray()  # Raw PCM 16kHz from caller
         self._ai_audio: bytearray = bytearray()  # Raw PCM 16kHz from AI
+        self._last_ai_audio_time: float = 0  # For echo suppression
 
     async def _play_greeting(self):
         """Play a pre-recorded greeting so the caller knows someone picked up."""
@@ -157,6 +159,46 @@ class RealtimeBridge:
                 log.info("Greeting played")
         except Exception as e:
             log.warning(f"Failed to play greeting: {e}")
+
+    async def _disconnect_loopback(self):
+        """Disconnect PipeWire loopback links between SCO source→sink to prevent echo.
+
+        WirePlumber may auto-link Bluetooth input to output, causing the caller
+        to hear their own voice echoed back through the system.
+        """
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "pw-link",
+                "-l",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await proc.communicate()
+            if proc.returncode != 0:
+                return
+
+            current_output = None
+            for line in stdout.decode().splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("|->"):
+                    target = stripped[3:].strip()
+                    if current_output and self.sco_source in current_output and self.sco_sink in target:
+                        dp = await asyncio.create_subprocess_exec(
+                            "pw-link",
+                            "-d",
+                            current_output,
+                            target,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        await dp.communicate()
+                        log.info(f"Removed echo loopback: {current_output} -> {target}")
+                else:
+                    current_output = stripped
+        except Exception as e:
+            log.debug(f"Loopback check: {e}")
 
     def _ensure_call_dir(self):
         """Create the per-call log directory."""
@@ -237,6 +279,9 @@ class RealtimeBridge:
             stderr=asyncio.subprocess.PIPE,
         )
         log.info(f"pw-play started (PID {self._play_proc.pid})")
+
+        # Disconnect any PipeWire loopback between SCO source and sink (echo prevention)
+        await self._disconnect_loopback()
 
         self._running = True
 
@@ -428,6 +473,10 @@ class RealtimeBridge:
                 # Save raw caller audio for recording
                 self._caller_audio.extend(data)
 
+                # Echo suppression: attenuate captured audio while AI is speaking
+                if self._last_ai_audio_time and (time.monotonic() - self._last_ai_audio_time) < 0.3:
+                    data = audioop.mul(data, SAMPLE_WIDTH, 0.3)
+
                 # Resample 16kHz → 24kHz
                 resampled, self._upsample_state = resample_16k_to_24k(data, self._upsample_state)
 
@@ -473,6 +522,7 @@ class RealtimeBridge:
                     # Decode audio and queue for playback
                     audio_b64 = event.get("delta", "")
                     if audio_b64:
+                        self._last_ai_audio_time = time.monotonic()
                         raw_24k = base64.b64decode(audio_b64)
                         resampled, self._downsample_state = resample_24k_to_16k(raw_24k, self._downsample_state)
                         await self._playback_queue.put(resampled)

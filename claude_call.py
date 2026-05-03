@@ -220,6 +220,42 @@ class ClaudeVoiceBridge:
         self._transcript_file.write(f"[{ts}] [{prefix}] {text}\n")
         self._transcript_file.flush()
 
+    async def _disconnect_loopback(self):
+        """Disconnect PipeWire loopback links between SCO source→sink to prevent echo."""
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "pw-link",
+                "-l",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout, _ = await proc.communicate()
+            if proc.returncode != 0:
+                return
+
+            current_output = None
+            for line in stdout.decode().splitlines():
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                if stripped.startswith("|->"):
+                    target = stripped[3:].strip()
+                    if current_output and self.sco_source in current_output and self.sco_sink in target:
+                        dp = await asyncio.create_subprocess_exec(
+                            "pw-link",
+                            "-d",
+                            current_output,
+                            target,
+                            stdout=asyncio.subprocess.PIPE,
+                            stderr=asyncio.subprocess.PIPE,
+                        )
+                        await dp.communicate()
+                        log.info(f"Removed echo loopback: {current_output} -> {target}")
+                else:
+                    current_output = stripped
+        except Exception as e:
+            log.debug(f"Loopback check: {e}")
+
     async def start(self):
         if self._running:
             return
@@ -249,6 +285,9 @@ class ClaudeVoiceBridge:
             stdin=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+
+        # Disconnect any PipeWire loopback between SCO source and sink (echo prevention)
+        await self._disconnect_loopback()
 
         self._running = True
         self._last_activity = time.time()
