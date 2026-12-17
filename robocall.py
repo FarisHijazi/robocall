@@ -511,7 +511,7 @@ class Robocall:
         """Check if ADB is connected."""
         try:
             output = _adb("devices")
-            return self.phone_ip in output and "device" in output
+            return any(line.endswith("\tdevice") for line in output.splitlines()[1:])  # USB or wireless
         except (ADBError, subprocess.TimeoutExpired):
             return False
 
