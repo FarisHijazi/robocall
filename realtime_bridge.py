@@ -232,7 +232,6 @@ class RealtimeBridge:
         log.info("Pre-connecting to OpenAI...")
         headers = {
             "Authorization": f"Bearer {self.config.api_key}",
-            "OpenAI-Beta": "realtime=v1",
         }
         url = f"{API_URL}?model={self.config.model}"
         self._ws = await websockets.connect(url, additional_headers=headers)
@@ -389,22 +388,32 @@ class RealtimeBridge:
         session_config = {
             "type": "session.update",
             "session": {
-                "modalities": ["text", "audio"],
+                "type": "realtime",
+                "output_modalities": ["audio"],
                 "instructions": instructions,
-                "voice": self.config.voice,
-                "input_audio_format": "pcm16",
-                "output_audio_format": "pcm16",
-                "input_audio_transcription": {
-                    "model": "gpt-4o-transcribe",
+                "audio": {
+                    "input": {
+                        "format": {"type": "audio/pcm", "rate": 24000},
+                        "transcription": {
+                            "model": "gpt-4o-transcribe",
+                            "prompt": (
+                                "Phone call. The caller speaks only Saudi Arabic or English, often mixing both. "
+                                "Transcribe in Arabic script or English only; never any other language."
+                            ),
+                        },
+                        "noise_reduction": {"type": "far_field"},
+                        "turn_detection": {
+                            "type": "server_vad",
+                            "threshold": self.config.vad_threshold,
+                            "prefix_padding_ms": 300,
+                            "silence_duration_ms": self.config.silence_duration_ms,
+                        },
+                    },
+                    "output": {
+                        "format": {"type": "audio/pcm", "rate": 24000},
+                        "voice": self.config.voice,
+                    },
                 },
-                "input_audio_noise_reduction": {"type": "far_field"},
-                "turn_detection": {
-                    "type": "server_vad",
-                    "threshold": self.config.vad_threshold,
-                    "prefix_padding_ms": 300,
-                    "silence_duration_ms": self.config.silence_duration_ms,
-                },
-                "temperature": self.config.temperature,
                 "tools": [
                     {
                         "type": "function",
@@ -518,7 +527,7 @@ class RealtimeBridge:
                 event = json.loads(message)
                 event_type = event.get("type", "")
 
-                if event_type == "response.audio.delta":
+                if event_type in ("response.output_audio.delta", "response.audio.delta"):
                     # Decode audio and queue for playback
                     audio_b64 = event.get("delta", "")
                     if audio_b64:
@@ -527,12 +536,12 @@ class RealtimeBridge:
                         resampled, self._downsample_state = resample_24k_to_16k(raw_24k, self._downsample_state)
                         await self._playback_queue.put(resampled)
 
-                elif event_type == "response.audio.done":
+                elif event_type in ("response.output_audio.done", "response.audio.done"):
                     log.debug("AI audio response complete")
                     # Reset downsample state for next response
                     self._downsample_state = None
 
-                elif event_type == "response.audio_transcript.done":
+                elif event_type in ("response.output_audio_transcript.done", "response.audio_transcript.done"):
                     text = event.get("transcript", "")
                     if text:
                         self.transcript.append(TranscriptEntry(role="assistant", text=text))

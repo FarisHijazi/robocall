@@ -183,13 +183,16 @@ async def test_session_update_format(bridge):
 
     assert sent["type"] == "session.update"
     session = sent["session"]
-    assert session["modalities"] == ["text", "audio"]
-    assert session["input_audio_format"] == "pcm16"
-    assert session["output_audio_format"] == "pcm16"
-    assert session["voice"] == "cedar"
-    assert session["input_audio_transcription"]["model"] == "gpt-4o-transcribe"
-    assert "input_audio_noise_reduction" in sent["session"]
-    assert session["turn_detection"]["type"] == "server_vad"
+    assert session["type"] == "realtime"
+    assert session["output_modalities"] == ["audio"]
+    audio_in, audio_out = session["audio"]["input"], session["audio"]["output"]
+    assert audio_in["format"] == {"type": "audio/pcm", "rate": 24000}
+    assert audio_out["format"] == {"type": "audio/pcm", "rate": 24000}
+    assert audio_out["voice"] == "cedar"
+    assert audio_in["transcription"]["model"] == "gpt-4o-transcribe"
+    assert "Arabic or English" in audio_in["transcription"]["prompt"]
+    assert "noise_reduction" in audio_in
+    assert audio_in["turn_detection"]["type"] == "server_vad"
 
 
 # === Base64 encoding roundtrip ===
