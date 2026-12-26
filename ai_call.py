@@ -19,6 +19,7 @@ import sys
 import time
 from pathlib import Path
 
+import openai_down
 from realtime_bridge import BridgeConfig, RealtimeBridge
 from robocall import Robocall, _adb, _run
 
@@ -168,7 +169,7 @@ async def run_ai_call(args):
     bridge.sco_sink = call.sco_nodes.sink
     bridge.sco_source = call.sco_nodes.source
 
-    await _run_bridge(bridge, call, args.max_duration)
+    await _run_bridge(bridge, call, args.max_duration, args.number)
 
 
 async def run_listen_mode(args):
@@ -233,7 +234,7 @@ async def run_listen_mode(args):
             bridge.sco_source = source
 
             log.info(f"SCO nodes: sink={sink}, source={source}")
-            await _run_bridge_standalone(bridge, args.max_duration)
+            await _run_bridge_standalone(bridge, args.max_duration, caller)
 
             print(f"\nCall from {caller} ended.\n")
             print("Listening for incoming calls...\n")
@@ -241,7 +242,15 @@ async def run_listen_mode(args):
         await asyncio.sleep(2)
 
 
-async def _run_bridge(bridge, call, max_duration):
+async def _say_openai_down(bridge, who):
+    """OpenAI failed while the other person is still on the line: recorded message, then an alert to Faris."""
+    if not bridge.openai_error or not all(find_sco_nodes()):
+        return
+    openai_down.alert(who, bridge.openai_error)
+    await bridge.play_openai_down()
+
+
+async def _run_bridge(bridge, call, max_duration, number):
     """Run the bridge for an outgoing call with auto-hangup support."""
     stop_event = asyncio.Event()
 
@@ -285,12 +294,13 @@ async def _run_bridge(bridge, call, max_duration):
     finally:
         if bridge._conversation_done:
             await asyncio.sleep(2)
+        await _say_openai_down(bridge, number)
         await bridge.stop()
         call.hangup()
         _print_summary(bridge, call.duration)
 
 
-async def _run_bridge_standalone(bridge, max_duration):
+async def _run_bridge_standalone(bridge, max_duration, caller):
     """Run the bridge for an incoming call (no Call object)."""
     stop_event = asyncio.Event()
 
@@ -334,6 +344,7 @@ async def _run_bridge_standalone(bridge, max_duration):
     finally:
         if bridge._conversation_done:
             await asyncio.sleep(2)
+        await _say_openai_down(bridge, caller)
         await bridge.stop()
         try:
             _adb("shell", "input keyevent KEYCODE_ENDCALL")

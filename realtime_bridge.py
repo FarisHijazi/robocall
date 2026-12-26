@@ -20,6 +20,8 @@ from typing import Optional
 
 import websockets
 
+import openai_down
+
 log = logging.getLogger("robocall.realtime")
 
 LOGS_DIR = os.path.join(os.path.dirname(__file__), "logs")
@@ -35,6 +37,8 @@ CHUNK_SAMPLES = 160
 CHUNK_BYTES = CHUNK_SAMPLES * SAMPLE_WIDTH * CHANNELS
 
 API_URL = "wss://api.openai.com/v1/realtime"
+# After one of these the session stays open but never speaks again
+FATAL_ERRORS = {"insufficient_quota", "invalid_api_key", "account_deactivated", "billing_hard_limit_reached"}
 
 
 def resample_16k_to_24k(data: bytes, state=None) -> tuple[bytes, object]:
@@ -136,6 +140,7 @@ class RealtimeBridge:
         self.on_transcript: Optional[callable] = None  # callback(role, text)
         self.on_conversation_done: Optional[callable] = None
         self._conversation_done = False
+        self.openai_error = ""  # why OpenAI could not be reached, or dropped the call
 
         # Per-call logging directory
         self._call_dir: Optional[str] = None
@@ -234,9 +239,20 @@ class RealtimeBridge:
             "Authorization": f"Bearer {self.config.api_key}",
         }
         url = f"{API_URL}?model={self.config.model}"
-        self._ws = await websockets.connect(url, additional_headers=headers)
-        log.info("WebSocket connected")
-        await self._send_session_update()
+        try:
+            self._ws = await websockets.connect(
+                url,
+                additional_headers=headers,
+                open_timeout=openai_down.CONNECT_S,
+                ping_interval=5,  # a dead line is noticed after 15 s, not the default 40
+                ping_timeout=10,
+                close_timeout=2,
+            )
+            log.info("WebSocket connected")
+            await self._send_session_update()
+        except (OSError, websockets.WebSocketException) as e:
+            self.openai_error = f"no connection: {type(e).__name__}"
+            log.error(f"OpenAI unreachable: {e}")
 
     async def start_audio(self):
         """Start PipeWire audio streaming. Call after SCO nodes are available.
@@ -246,7 +262,7 @@ class RealtimeBridge:
         if self._running:
             return
 
-        if not self._ws:
+        if not self._ws and not self.openai_error:
             await self.preconnect()
 
         log.info("Starting audio bridge...")
@@ -282,13 +298,13 @@ class RealtimeBridge:
         # Disconnect any PipeWire loopback between SCO source and sink (echo prevention)
         await self._disconnect_loopback()
 
-        self._running = True
-
-        self._tasks = [
-            asyncio.create_task(self._capture_loop(), name="capture"),
-            asyncio.create_task(self._playback_loop(), name="playback"),
-            asyncio.create_task(self._event_loop(), name="events"),
-        ]
+        if not self.openai_error:
+            self._running = True
+            self._tasks = [
+                asyncio.create_task(self._capture_loop(), name="capture"),
+                asyncio.create_task(self._playback_loop(), name="playback"),
+                asyncio.create_task(self._event_loop(), name="events"),
+            ]
 
         # Play greeting immediately so caller knows someone picked up
         await self._play_greeting()
@@ -298,11 +314,27 @@ class RealtimeBridge:
     async def start(self):
         """Start the full bridge (preconnect + audio). Convenience method."""
         await self.preconnect()
+        if self.openai_error:
+            raise ConnectionError(self.openai_error)
         await self.start_audio()
+
+    async def play_openai_down(self):
+        """Play the recorded message to its end; the caller then stops the bridge and hangs up."""
+        if not self._play_proc:  # the audio never started
+            return
+        for task in self._tasks:
+            task.cancel()
+        pcm = openai_down.message(" ".join(e.text for e in self.transcript if e.role == "user"))
+        try:
+            self._play_proc.stdin.write(pcm)
+            self._play_proc.stdin.close()  # pw-play exits once it has played everything
+            await asyncio.wait_for(self._play_proc.wait(), len(pcm) / (SCO_RATE * SAMPLE_WIDTH) + 5)
+        except OSError as e:  # includes the timeout
+            log.warning(f"Recorded message cut short: {type(e).__name__}")
 
     async def stop(self):
         """Gracefully stop the bridge."""
-        if not self._running:
+        if not self._running and not self._play_proc:
             return
 
         log.info("Stopping realtime bridge...")
@@ -493,8 +525,8 @@ class RealtimeBridge:
                 encoded = base64.b64encode(resampled).decode("ascii")
                 event = {"type": "input_audio_buffer.append", "audio": encoded}
                 await self._ws.send(json.dumps(event))
-        except asyncio.CancelledError:
-            pass
+        except (asyncio.CancelledError, websockets.ConnectionClosed):
+            pass  # a closed connection is the event loop's to report
         except Exception as e:
             log.error(f"Capture loop error: {e}")
             self._running = False
@@ -572,6 +604,9 @@ class RealtimeBridge:
                 elif event_type == "error":
                     error = event.get("error", {})
                     log.error(f"OpenAI error: {error.get('message', error)}")
+                    if error.get("code") in FATAL_ERRORS:
+                        self.openai_error = error["code"]
+                        break
 
                 elif event_type == "session.created":
                     log.info("Session created")
@@ -581,9 +616,19 @@ class RealtimeBridge:
 
                 elif event_type == "response.done":
                     log.debug("Response complete")
+                    details = event.get("response", {}).get("status_details") or {}
+                    code = (details.get("error") or {}).get("code")
+                    if code in FATAL_ERRORS:
+                        self.openai_error = code
+                        break
+
+            if self._running and not self.openai_error:
+                self.openai_error = "session closed"
 
         except websockets.ConnectionClosed as e:
             log.warning(f"WebSocket closed: {e}")
+            if self._running:
+                self.openai_error = "connection dropped"
         except asyncio.CancelledError:
             pass
         except Exception as e:
