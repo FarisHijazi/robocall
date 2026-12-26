@@ -75,6 +75,12 @@ uv run python ai_call.py --listen
 uv run python ai_call.py +966XXXXXXXXX -i "أنت وكيل خدمة عملاء" --voice coral --max-duration 120
 ```
 
+### OpenAI down
+When OpenAI cannot be reached within 6 s, refuses the key or quota, or drops mid-call, the other person hears
+`openai_down_ar.pcm` (`_en` when they spoke only English), the call ends, and the owner gets a WhatsApp message with the
+number to call back (`WAHA_BASE_URL`, `WAHA_API_KEY`, `WAHA_CHAT_ID` from the environment or `~/.env`). Code:
+`openai_down.py`, the same file as in agent-chatbot-poc `voice-agent/phone/`.
+
 ### DTMF (IVR navigation)
 ```python
 from robocall import Call
