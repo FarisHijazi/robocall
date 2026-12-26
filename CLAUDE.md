@@ -81,6 +81,16 @@ When OpenAI cannot be reached within 6 s, refuses the key or quota, or drops mid
 number to call back (`WAHA_BASE_URL`, `WAHA_API_KEY`, `WAHA_CHAT_ID` from the environment or `~/.env`). Code:
 `openai_down.py`, the same file as in agent-chatbot-poc `voice-agent/phone/`.
 
+### HTTP API for other services (`api.py`, port 8120)
+Bearer `ROBOCALL_API_TOKEN`. `POST /sms` `{to, text}` and `GET /sms/{id}` send from the phone's SIM over adb with no app
+installed (`sms.py`), `POST /calls` goes to the voice agent on the same machine (humain-phone, the one dialler),
+`GET /health`. Contract and status codes: `api.py`'s docstring. Runs as `robocall-api.service` from its own folder
+`~/robocall-api`, so updating `~/robocall` never touches it. Never restart the adb server: the call listener shares it.
+- `ROBOCALL_SMS_SUB` = Android's subscription id of the SIM (`adb shell dumpsys isub`); it changes when a SIM is swapped.
+- 40 SMS a day and 20 s between two (`ROBOCALL_SMS_PER_DAY`, `ROBOCALL_SMS_GAP_S`): an operator may block a SIM that
+  sends many similar texts.
+- `sms.SEND` is the SMS service's transaction number on this phone's Android 11; check it again after an Android update.
+
 ### DTMF (IVR navigation)
 ```python
 from robocall import Call
