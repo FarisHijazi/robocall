@@ -1,0 +1,19 @@
+# User unit on the phone's server: ~/.config/systemd/user/, then `systemctl --user enable --now robocall-api`.
+# robocall-api.env (chmod 600): ROBOCALL_API_TOKEN, ROBOCALL_SMS_SUB, ROBOCALL_CALLS_TOKEN (humain-phone's /calls token),
+# ROBOCALL_API_HOST (the LAN address: only a bearer token guards the port).
+[Unit]
+Description=robocall HTTP API (SMS and calls)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/robocall-api
+EnvironmentFile=%h/robocall-api/robocall-api.env
+ExecStart=%h/robocall/.venv/bin/python api.py
+Restart=always
+RestartSec=5
+# an adb command starts the adb server if none runs: stopping this unit must not take it from the call listener
+KillMode=process
+MemoryMax=200M
+
+[Install]
+WantedBy=default.target
