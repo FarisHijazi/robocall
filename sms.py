@@ -6,6 +6,7 @@ change it, so `send` refuses on any other Android version.
 """
 
 import re
+import secrets
 import shlex
 import subprocess
 import time
@@ -71,3 +72,15 @@ def send(to: str, text: str, sub_id: int, wait_s: float = 2.5) -> tuple[int | No
         if st == "pending":
             time.sleep(0.4)
     return message, st
+
+
+def arrives(own: str, sub_id: int, wait_s: float = 5) -> bool:
+    """Whether the network really delivers this SIM's texts: it texts itself and waits for that text. On 2026-12-27 the
+    operator accepted every login code and delivered none, which `send` alone cannot see."""
+    nonce = secrets.token_hex(3)
+    if send(own, f"Self check {nonce}", sub_id)[1] == "failed":
+        return False
+    end = time.monotonic() + wait_s
+    while not (got := bool(_rows(f"type=1 AND body LIKE '%{nonce}%'"))) and time.monotonic() < end:
+        time.sleep(0.4)
+    return got

@@ -5,10 +5,12 @@
     GET  /sms/{id}   {"id", "state": "sent" | "pending" | "failed"}
     POST /calls      the call contract of the voice agent on this machine (humain-phone), passed on unchanged:
                      it owns the phone line, so there is one dialler and one lock
-    GET  /health     {"phone", "in_call", "sms_today", "sms_per_day"}
+    GET  /health     {"phone", "in_call", "sms_today", "sms_per_day", "sms_arrives": true | false | null (not checked)}
 
 Bearer ROBOCALL_API_TOKEN on everything. /sms answers 429 over the limits, 503 when the phone certainly did not send
-(so the caller can use another provider at once), 504 when that is unknown. Logs never hold a number or a text.
+(so the caller can use another provider at once), 504 when that is unknown. With ROBOCALL_SMS_OWN set (the sending SIM's
+own number) the SIM must first prove itself: `sms.arrives`, then 503 until a later check passes. Logs never hold a
+number or a text.
 
     uv run python api.py
 """
@@ -40,7 +42,10 @@ TOKEN = os.environ.get("ROBOCALL_API_TOKEN", "")
 SUB_ID = int(os.environ.get("ROBOCALL_SMS_SUB") or 0)  # the SIM that sends; 0 = SMS off
 PER_DAY = int(os.environ.get("ROBOCALL_SMS_PER_DAY") or 40)  # the operator may block a SIM that sends many
 GAP_S = float(os.environ.get("ROBOCALL_SMS_GAP_S") or 20)
+OWN = os.environ.get("ROBOCALL_SMS_OWN", "")  # the sending SIM's own number; empty = never check that texts arrive
+PROVEN_S, RETRY_S = 3600, 7200  # how long a passed and a failed check hold; each check is one SMS of the day's limit
 COUNT = Path(os.environ.get("ROBOCALL_STATE_DIR") or Path.home() / ".local/state/robocall") / "sms.json"
+CHECK = COUNT.with_name("sms_check.json")
 CALLS_URL = os.environ.get("ROBOCALL_CALLS_URL", "http://127.0.0.1:8110/calls")
 CALLS_TOKEN = os.environ.get("ROBOCALL_CALLS_TOKEN", "")
 SAUDI = re.compile(r"\+9665\d{8}")
@@ -60,6 +65,28 @@ def _today() -> dict:
     return rec if rec.get("day") == day else {"day": day, "n": 0, "last": rec.get("last", 0)}
 
 
+def _checked() -> dict:
+    try:
+        return json.loads(CHECK.read_text())
+    except FileNotFoundError:
+        return {"ok": None, "at": 0}
+
+
+def _proven(rec: dict) -> bool:
+    """The SIM's last self-check, done again when it is old. The caller holds `_line`."""
+    last = _checked()
+    if time.time() - last["at"] < (PROVEN_S if last["ok"] else RETRY_S):
+        return last["ok"]
+    if rec["n"] + 1 >= PER_DAY:  # no room for the check and the message
+        return False
+    rec["n"] += 1
+    COUNT.write_text(json.dumps(rec))
+    ok = sms.arrives(OWN, SUB_ID)
+    CHECK.write_text(json.dumps({"ok": ok, "at": time.time()}))
+    log.info("sms: self check %s, number %d today", "arrived" if ok else "did NOT arrive", rec["n"])
+    return ok
+
+
 def _send(to: str, text: str) -> JSONResponse:
     if not _line.acquire(blocking=False):
         return _error(429, "another SMS is being sent")
@@ -70,6 +97,8 @@ def _send(to: str, text: str) -> JSONResponse:
         if time.time() - rec["last"] < GAP_S:
             return _error(429, "too soon after the last one")
         COUNT.parent.mkdir(parents=True, exist_ok=True)
+        if OWN and not _proven(rec):
+            return _error(503, "texts from this SIM are not arriving")
         COUNT.write_text(json.dumps({**rec, "n": rec["n"] + 1, "last": time.time()}))  # counted before it leaves
         message, state = sms.send(to, text, SUB_ID)
     except subprocess.TimeoutExpired:
@@ -129,7 +158,15 @@ def health(request: Request) -> JSONResponse:
         phone, busy = True, sms.in_call()
     except (RobocallError, subprocess.TimeoutExpired):
         phone, busy = False, None
-    return JSONResponse({"phone": phone, "in_call": busy, "sms_today": _today()["n"], "sms_per_day": PER_DAY})
+    return JSONResponse(
+        {
+            "phone": phone,
+            "in_call": busy,
+            "sms_today": _today()["n"],
+            "sms_per_day": PER_DAY,
+            "sms_arrives": _checked()["ok"],
+        }
+    )
 
 
 class Bearer:

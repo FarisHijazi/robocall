@@ -1,5 +1,6 @@
 # User unit on the phone's server: ~/.config/systemd/user/, then `systemctl --user enable --now robocall-api`.
-# robocall-api.env (chmod 600): ROBOCALL_API_TOKEN, ROBOCALL_SMS_SUB, ROBOCALL_CALLS_TOKEN (humain-phone's /calls token),
+# robocall-api.env (chmod 600): ROBOCALL_API_TOKEN, ROBOCALL_SMS_SUB, ROBOCALL_SMS_OWN, ROBOCALL_CALLS_TOKEN
+# (humain-phone's /calls token),
 # ROBOCALL_API_HOST (the LAN address: only a bearer token guards the port).
 [Unit]
 Description=robocall HTTP API (SMS and calls)

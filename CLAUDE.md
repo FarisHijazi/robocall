@@ -89,6 +89,9 @@ installed (`sms.py`), `POST /calls` goes to the voice agent on the same machine 
 - `ROBOCALL_SMS_SUB` = Android's subscription id of the SIM (`adb shell dumpsys isub`); it changes when a SIM is swapped.
 - 40 SMS a day and 20 s between two (`ROBOCALL_SMS_PER_DAY`, `ROBOCALL_SMS_GAP_S`): an operator may block a SIM that
   sends many similar texts.
+- `ROBOCALL_SMS_OWN` = the sending SIM's own number: the SIM texts itself before it is trusted (a pass holds 1 h, a failure
+  2 h) and `/sms` answers 503 while its texts do not arrive, so the caller's next provider sends. On 2026-12-27 the
+  operator accepted every code and delivered none. A pass proves delivery to itself only, not to other networks.
 - `sms.SEND` is the SMS service's transaction number on this phone's Android 11; check it again after an Android update.
 
 ### DTMF (IVR navigation)

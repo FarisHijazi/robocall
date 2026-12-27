@@ -1,7 +1,9 @@
 """The phone's API, with adb and the voice agent faked at their edges."""
 
+import functools
 import importlib
 import json
+import re
 import subprocess
 
 import httpx
@@ -25,6 +27,7 @@ def phone(monkeypatch, tmp_path):
     importlib.reload(api)
     p = TestClient(api.app, headers=AUTH)
     p.api, p.sent, p.type, p.call, p.android, p.error = api, [], "2", "0", "11", None
+    p.lands = True
 
     def run(cmd, timeout=10):
         line = cmd[-1]
@@ -38,6 +41,8 @@ def phone(monkeypatch, tmp_path):
         elif "isms" in line:
             p.sent.append(line)
             out = "Result: Parcel(00000000    '....')"
+        elif "LIKE" in line:
+            out = "Row: 0 _id=9, type=1" if p.lands and re.search(r"%(\w+)%", line)[1] in p.sent[-1] else ""
         elif "content" in line:
             rows = ["Row: 0 _id=7, type=2", *([f"Row: 1 _id=8, type={p.type}"] if p.sent else [])]
             out = "\n".join(rows[1:] if "_id>7" in line or "_id=8" in line else [] if "_id=" in line else rows)
@@ -83,10 +88,36 @@ def test_another_android_or_a_lost_phone_sends_nothing(phone):
 
 def test_the_daily_limit_and_the_gap(phone, monkeypatch):
     assert [post(phone).status_code for _ in range(3)] == [200, 200, 429] and len(phone.sent) == 2
-    assert phone.get("/health").json() == {"phone": True, "in_call": False, "sms_today": 2, "sms_per_day": 2}
+    assert phone.get("/health").json() == {
+        "phone": True,
+        "in_call": False,
+        "sms_today": 2,
+        "sms_per_day": 2,
+        "sms_arrives": None,
+    }
     monkeypatch.setattr(phone.api, "PER_DAY", 9)
     monkeypatch.setattr(phone.api, "GAP_S", 20)
     assert post(phone).status_code == 429
+
+
+def test_a_sim_whose_texts_do_not_arrive_is_a_503_until_a_later_check_passes(phone, monkeypatch):
+    monkeypatch.setattr(phone.api, "OWN", "+966500000009")
+    monkeypatch.setattr(phone.api, "PER_DAY", 9)
+    monkeypatch.setattr(phone.api.sms, "arrives", functools.partial(phone.api.sms.arrives, wait_s=0))
+    phone.lands = False
+    assert [post(phone).status_code for _ in range(2)] == [503, 503]
+    assert len(phone.sent) == 1 and "+966500000009" in phone.sent[0] and TEXT not in phone.sent[0]
+    assert phone.get("/health").json()["sms_arrives"] is False
+    phone.lands = True
+    monkeypatch.setattr(phone.api, "RETRY_S", 0)
+    assert [post(phone).status_code for _ in range(2)] == [200, 200]  # one new check, then it holds
+    assert len(phone.sent) == 4 and phone.get("/health").json()["sms_today"] == 4
+
+
+def test_a_check_that_could_not_be_made_says_nothing_about_the_sim(phone, monkeypatch):
+    monkeypatch.setattr(phone.api, "OWN", "+966500000009")
+    phone.call = "2"
+    assert post(phone).status_code == 503 and phone.get("/health").json()["sms_arrives"] is None
 
 
 @pytest.mark.parametrize("bad", [{"to": "+447700900123"}, {"to": "0500000001"}, {"text": ""}, {"text": "x" * 71}])
