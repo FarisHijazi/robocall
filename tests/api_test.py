@@ -110,8 +110,17 @@ def test_a_sim_whose_texts_do_not_arrive_is_a_503_until_a_later_check_passes(pho
     assert phone.get("/health").json()["sms_arrives"] is False
     phone.lands = True
     monkeypatch.setattr(phone.api, "RETRY_S", 0)
-    assert [post(phone).status_code for _ in range(2)] == [200, 200]  # one new check, then it holds
+    assert [post(phone).status_code for _ in range(3)] == [503, 200, 200]  # the check follows the 503, then it holds
     assert len(phone.sent) == 4 and phone.get("/health").json()["sms_today"] == 4
+
+
+def test_an_old_check_is_made_after_the_message_never_before_it(phone, monkeypatch):
+    """2026-12-28: the check came first and took over 6 s, so Sahalat had already paid another provider."""
+    monkeypatch.setattr(phone.api, "OWN", "+966500000009")
+    monkeypatch.setattr(phone.api, "PER_DAY", 9)
+    phone.api.CHECK.write_text(json.dumps({"ok": True, "at": 0}))
+    assert post(phone).status_code == 200
+    assert [TO in phone.sent[0], "+966500000009" in phone.sent[1], len(phone.sent)] == [True, True, 2]
 
 
 def test_a_check_that_could_not_be_made_says_nothing_about_the_sim(phone, monkeypatch):

@@ -9,8 +9,8 @@
 
 Bearer ROBOCALL_API_TOKEN on everything. /sms answers 429 over the limits, 503 when the phone certainly did not send
 (so the caller can use another provider at once), 504 when that is unknown. With ROBOCALL_SMS_OWN set (the sending SIM's
-own number) the SIM must first prove itself: `sms.arrives`, then 503 until a later check passes. Logs never hold a
-number or a text.
+own number) the SIM must prove itself: `sms.arrives`, 503 until a check passes. An old check is made again after the
+answer, never before it: callers wait only a few seconds. Logs never hold a number or a text.
 
     uv run python api.py
 """
@@ -28,6 +28,7 @@ from pathlib import Path
 import httpx
 import uvicorn
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -72,19 +73,25 @@ def _checked() -> dict:
         return {"ok": None, "at": 0}
 
 
-def _proven(rec: dict) -> bool:
-    """The SIM's last self-check, done again when it is old. The caller holds `_line`."""
-    last = _checked()
-    if time.time() - last["at"] < (PROVEN_S if last["ok"] else RETRY_S):
-        return last["ok"]
-    if rec["n"] + 1 >= PER_DAY:  # no room for the check and the message
-        return False
-    rec["n"] += 1
-    COUNT.write_text(json.dumps(rec))
-    ok = sms.arrives(OWN, SUB_ID)
-    CHECK.write_text(json.dumps({"ok": ok, "at": time.time()}))
-    log.info("sms: self check %s, number %d today", "arrived" if ok else "did NOT arrive", rec["n"])
-    return ok
+def _old(last: dict) -> bool:
+    return time.time() - last["at"] >= (PROVEN_S if last["ok"] else RETRY_S)
+
+
+def _check() -> None:
+    """The SIM's self-check, unless a request just before this one made it."""
+    with _line:
+        rec = _today()
+        if not _old(_checked()) or rec["n"] >= PER_DAY:
+            return
+        COUNT.parent.mkdir(parents=True, exist_ok=True)
+        COUNT.write_text(json.dumps({**rec, "n": rec["n"] + 1}))
+        try:
+            ok = sms.arrives(OWN, SUB_ID)
+        except (RobocallError, subprocess.TimeoutExpired) as e:  # says nothing about the SIM
+            log.warning("sms: self check not made (%s)", type(e).__name__)
+            return
+        CHECK.write_text(json.dumps({"ok": ok, "at": time.time()}))
+        log.info("sms: self check %s, number %d today", "arrived" if ok else "did NOT arrive", rec["n"] + 1)
 
 
 def _send(to: str, text: str) -> JSONResponse:
@@ -97,7 +104,7 @@ def _send(to: str, text: str) -> JSONResponse:
         if time.time() - rec["last"] < GAP_S:
             return _error(429, "too soon after the last one")
         COUNT.parent.mkdir(parents=True, exist_ok=True)
-        if OWN and not _proven(rec):
+        if OWN and not _checked()["ok"]:
             return _error(503, "texts from this SIM are not arriving")
         COUNT.write_text(json.dumps({**rec, "n": rec["n"] + 1, "last": time.time()}))  # counted before it leaves
         message, state = sms.send(to, text, SUB_ID)
@@ -125,7 +132,10 @@ async def post_sms(request: Request) -> JSONResponse:
         return _error(400, "text: 1 to 70 characters, one SMS")
     if not SUB_ID:
         return _error(503, "SMS is off: ROBOCALL_SMS_SUB is not set")
-    return await run_in_threadpool(_send, to, text)
+    answer = await run_in_threadpool(_send, to, text)
+    if OWN and _old(_checked()):
+        answer.background = BackgroundTask(_check)
+    return answer
 
 
 def get_sms(request: Request) -> JSONResponse:
