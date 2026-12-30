@@ -123,6 +123,17 @@ def test_an_old_check_is_made_after_the_message_never_before_it(phone, monkeypat
     assert [TO in phone.sent[0], "+966500000009" in phone.sent[1], len(phone.sent)] == [True, True, 2]
 
 
+@pytest.mark.parametrize("row,left", [("2", True), ("4", False)])
+def test_a_text_that_hangs_is_followed_by_a_check_at_once(phone, monkeypatch, row, left):
+    """The SIM stops at about 25 texts a day: a check that passed hours ago says nothing about it."""
+    monkeypatch.setattr(phone.api, "OWN", "+966500000009")
+    monkeypatch.setattr(phone.api, "PER_DAY", 9)
+    phone.api.CHECK.write_text(json.dumps({"ok": True, "at": phone.api.time.time()}))
+    phone.type, phone.lands = row, left
+    assert post(phone).json()["state"] == ("sent" if left else "pending")
+    assert len(phone.sent) == (1 if left else 2) and phone.get("/health").json()["sms_arrives"] is left
+
+
 def test_a_check_that_could_not_be_made_says_nothing_about_the_sim(phone, monkeypatch):
     monkeypatch.setattr(phone.api, "OWN", "+966500000009")
     phone.call = "2"

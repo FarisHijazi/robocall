@@ -10,7 +10,8 @@
 Bearer ROBOCALL_API_TOKEN on everything. /sms answers 429 over the limits, 503 when the phone certainly did not send
 (so the caller can use another provider at once), 504 when that is unknown. With ROBOCALL_SMS_OWN set (the sending SIM's
 own number) the SIM must prove itself: `sms.arrives`, 503 until a check passes. An old check is made again after the
-answer, never before it: callers wait only a few seconds. Logs never hold a number or a text.
+answer, never before it: callers wait only a few seconds. A text that hangs makes any check old.
+Logs never hold a number or a text.
 
     uv run python api.py
 """
@@ -44,7 +45,10 @@ SUB_ID = int(os.environ.get("ROBOCALL_SMS_SUB") or 0)  # the SIM that sends; 0 =
 PER_DAY = int(os.environ.get("ROBOCALL_SMS_PER_DAY") or 40)  # the operator may block a SIM that sends many
 GAP_S = float(os.environ.get("ROBOCALL_SMS_GAP_S") or 20)
 OWN = os.environ.get("ROBOCALL_SMS_OWN", "")  # the sending SIM's own number; empty = never check that texts arrive
-PROVEN_S, RETRY_S = 3600, 7200  # how long a passed and a failed check hold; each check is one SMS of the day's limit
+PROVEN_S, RETRY_S = (
+    8 * 3600,
+    7200,
+)  # how long a passed and a failed check hold; each check is one SMS of the day's limit
 COUNT = Path(os.environ.get("ROBOCALL_STATE_DIR") or Path.home() / ".local/state/robocall") / "sms.json"
 CHECK = COUNT.with_name("sms_check.json")
 CALLS_URL = os.environ.get("ROBOCALL_CALLS_URL", "http://127.0.0.1:8110/calls")
@@ -108,6 +112,8 @@ def _send(to: str, text: str) -> JSONResponse:
             return _error(503, "texts from this SIM are not arriving")
         COUNT.write_text(json.dumps({**rec, "n": rec["n"] + 1, "last": time.time()}))  # counted before it leaves
         message, state = sms.send(to, text, SUB_ID)
+        if OWN and state != "sent":  # a text that hangs is the first sign of a stopped SIM: check now
+            CHECK.write_text(json.dumps({**_checked(), "at": 0}))
     except subprocess.TimeoutExpired:
         log.warning("sms: adb did not answer in time")
         return _error(504, "the phone did not answer, it may have sent")
